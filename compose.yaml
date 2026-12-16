@@ -1,0 +1,33 @@
+name: pia-gateway-pilot
+x-vpn: &vpn
+  image: qmcgaw/gluetun:v3.41.3
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]
+  devices: [/dev/net/tun:/dev/net/tun]
+  environment:
+    VPN_SERVICE_PROVIDER: custom
+    VPN_TYPE: wireguard
+    WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL: 25s
+    WIREGUARD_ALLOWED_IPS: 0.0.0.0/0
+    WIREGUARD_MTU: '1280'
+    HTTPPROXY: 'on'
+    HTTPPROXY_LISTENING_ADDRESS: ':8888'
+    FIREWALL: 'on'
+    FIREWALL_INPUT_PORTS: '8888'
+    TZ: Europe/Berlin
+  logging:
+    driver: json-file
+    options: {max-size: '10m', max-file: '3'}
+services:
+  pia-de:
+    <<: *vpn
+    env_file: [cfg/de.env]
+    ports: ['127.0.0.1:18881:8888/tcp']
+  pia-us:
+    <<: *vpn
+    env_file: [cfg/us.env]
+    ports: ['127.0.0.1:18882:8888/tcp']
+  pia-al:
+    <<: *vpn
+    env_file: [cfg/al.env]
+    ports: ['127.0.0.1:18883:8888/tcp']

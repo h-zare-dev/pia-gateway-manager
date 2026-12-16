@@ -1,0 +1,6 @@
+.env
+cfg/
+.state/
+__pycache__/
+*.pyc
+*.log
