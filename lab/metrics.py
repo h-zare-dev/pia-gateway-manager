@@ -1,0 +1,103 @@
+"""Private hourly journal, retained for 72 hours. Nothing sent off host."""
+import collections
+import json
+import math
+import statistics
+import subprocess
+import time
+from pathlib import Path
+
+
+def command(*args):
+    try:
+        return subprocess.check_output(args,timeout=12,stderr=subprocess.DEVNULL,text=True).strip()
+    except (OSError,subprocess.SubprocessError):
+        return ''
+
+
+def cpu():
+    v=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+    return sum(v),v[3]+v[4],v[6],v[7]
+
+
+def record(folder,items,latency,state,read,env):
+    now=int(time.time())
+    d=folder/'metrics'
+    d.mkdir(exist_ok=True,mode=0o700)
+    for p in d.glob('*.jsonl'):
+        if p.stat().st_mtime < now-72*3600:
+            p.unlink()
+    first=cpu()
+    fmt='{{.Label "com.docker.compose.service"}} {{.ID}}'
+    lines=command('docker','ps','--filter','label=com.docker.compose.project=pia-ss-lab',
+                  '--format',fmt).splitlines()
+    ids=dict(x.split() for x in lines if len(x.split())==2)
+    stats={}
+    if ids:
+        for line in command('docker','stats','--no-stream','--format',
+                '{{.ID}} {{.CPUPerc}} {{.MemUsage}}',*ids.values()).splitlines():
+            fields=line.split()
+            if len(fields)>=3:stats[fields[0]]=fields[1:3]
+    last=cpu()
+    delta=[a-b for a,b in zip(last,first)]
+    mem={x.split(':')[0]:int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines()
+         if x.startswith(('MemAvailable:','MemTotal:'))}
+    row=dict(ts=now,available_mib=mem['MemAvailable']//1024,
+             ram_mib=(mem['MemTotal']-mem['MemAvailable'])//1024,
+             cpu=round(100*(1-delta[1]/delta[0]),2) if delta[0] else None,
+             tunnels={})
+    prev=d/'previous'
+    old=json.loads(prev.read_text()) if prev.exists() else {}
+    counters={}
+    for s in items:
+        st=state(s)
+        cid=ids.get(s.tag)
+        item=dict(ok=latency[s] is not None,ms=latency[s],exit=st.get('ip'),
+            country=st.get('country'),failures=st['fails'],recoveries=st['recoveries'],
+            last_recovery_s=st.get('duration'),container=stats.get(cid),
+            endpoint=read(env(s)).get('WIREGUARD_ENDPOINT_IP'))
+        row['tunnels'][s.tag]=item
+        if not cid:continue
+        info=command('docker','inspect','-f','{{.State.Pid}} {{.RestartCount}}',cid).split()
+        if len(info)!=2 or int(info[0])<2:continue
+        item['restarts']=int(info[1])
+        prefix=['nsenter','-t',info[0],'-n','--','wg','show','tun0']
+        x=command(*prefix,'transfer').split()
+        h=command(*prefix,'latest-handshakes').split()
+        if len(h)==2 and int(h[1]):item['handshake_age']=now-int(h[1])
+        if len(x)==3:
+            total=sum(map(int,x[1:]))
+            counters[cid]=[now,total]
+            if cid in old:
+                t,b=old[cid]
+                if now>t and total>=b:item['mbps']=round(8*(total-b)/(now-t)/1e6,3)
+    tmp=d/'previous.tmp'
+    tmp.write_text(json.dumps(counters))
+    tmp.replace(prev)
+    with (d/f'{now//3600}.jsonl').open('a') as f:
+        print(json.dumps(row),file=f)
+
+
+def report(folder):
+    samples=collections.defaultdict(list)
+    last={}
+    for p in sorted((folder/'metrics').glob('*.jsonl')):
+        for line in p.read_text().splitlines():
+            try:r=json.loads(line)
+            except ValueError:continue
+            if r['ts']<time.time()-259200:continue
+            for metric in ('cpu','ram_mib','available_mib'):
+                if r[metric] is not None:samples[metric].append(r[metric])
+            countries={}
+            for tag,item in r['tunnels'].items():
+                cc=tag.split('-')[1]
+                countries[cc]=countries.get(cc,False) or item['ok']
+                samples[tag].append(100*item['ok'])
+                if 'mbps' in item:samples[tag+' Mbps'].append(item['mbps'])
+                last[tag]=item['recoveries']
+            for cc,ok in countries.items():samples[cc].append(100*ok)
+    for name,v in sorted(samples.items()):
+        print(name,'samples',len(v),'avg',round(statistics.mean(v),2),
+              'p95',sorted(v)[math.ceil(.95*len(v))-1],'peak',max(v))
+    print('Lifetime recoveries',last)
+    return 0

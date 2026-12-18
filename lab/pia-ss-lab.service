@@ -1,0 +1,10 @@
+[Unit]
+Description=PIA SS lab tunnel health and metrics
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/pia-ss-lab/lab
+ExecStart=/usr/bin/python3 gateway.py check
+TimeoutStartSec=20min
+UMask=0077
+Nice=5
