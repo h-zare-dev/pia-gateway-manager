@@ -1,15 +1,83 @@
-# PIA Gateway Pilot 0.1
-Isolated experimental server only. Three Gluetun containers (DE, US, AL). TCP HTTP CONNECT proxy on loopback; no UDP relay. No changes to PasarGuard production. Gemini browser checks remain external (Guardian); this pilot only auto-recovers network failures. Do not use shared production credentials if session isolation is uncertain; a separate PIA test account is safest.
+# PIA Gateway Manager · v0.2.1
 
-Install Docker Engine and Compose v2 from https://docs.docker.com/engine/install/ubuntu/ and dependencies: `sudo apt install -y python3 curl wireguard-tools ca-certificates git`.
-Clone this repository under `/opt/pia-gateway-pilot` as root: `git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-gateway-pilot`. Enter that directory. `cp .env.example .env; chmod 600 .env; nano .env`. Values are literal, no shell quotes. Do not upload `.env`, `cfg/`, `.state/`.
-`sudo python3 manager.py start` initializes missing/unhealthy slots; `sudo python3 manager.py status` checks each. `sudo python3 manager.py refresh de` explicitly recreates one slot, interrupts its active connections. `sudo python3 manager.py check` checks and after three failed rounds attempts recovery, with 15 minute cooldown on failed recovery. Direct internet outage pauses changes. The selected endpoint may be virtual if no physical option is available. The manager uses the same server-list IP for API and WireGuard, following PIA's official manual flow.
+[Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Example settings](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
 
-Only after all three slots work: `sudo install -m 644 pia-gateway.service pia-gateway.timer /etc/systemd/system/; sudo systemctl daemon-reload; sudo systemctl enable --now pia-gateway.timer`. Check logs: `sudo journalctl -u pia-gateway.service -n 100 --no-pager`.
+مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. نسخهٔ جدید در پوشهٔ **lab/** قرار دارد. سرویس‌های نسخهٔ اولیه در ریشهٔ مخزن مستقل مانده‌اند.
 
-Stop timer: `sudo systemctl disable --now pia-gateway.timer`; stop project: `sudo docker compose --env-file /dev/null down`. These commands apply only to this Compose project. Keep test ports loopback-only. Do not point production Xray at the pilot. Xray in host networking can use localhost:18881–18883; a bridge-network container needs a different private network arrangement. No real PIA registration or Docker runtime test was done in packaging environment. Test kill switch and country/egress IP independently before use. Source architecture based on the previously provided pia-wire scripts; do not publish third-party code without permission.
+**وضعیت نسخه** — آزمایشی، فقط TCP. تست‌های خودکار ساختار تنظیمات و رفتار کنترل‌کننده را بررسی می‌کنند. عملکرد واقعی، پایداری، مصرف CPU و حفظ کشور خروجی باید روی سرور مقصد اندازه‌گیری شوند.
 
+## مسیر ترافیک
 
-## 0.2.0 isolated Shadowsocks lab
+    VLESS client → PasarGuard / Xray → country pool or direct test port
+                 → local Shadowsocks → Gluetun → kernel WireGuard → PIA
 
-See [lab/README.md](lab/README.md). The root pilot remains independent.
+برای هر تونل فقط یک کانتینر Gluetun اجرا می‌شود. در حالت پیش‌فرض ۱۵ کانتینر، پنج بالانسر و ۱۵ مسیر تست مستقیم داریم. پروکسی Shadowsocks روی 127.0.0.1 منتشر می‌شود. کنترل‌کننده برای بررسی مسیر واقعی، یک Xray موقت روی پورت‌های محلی جدا اجرا می‌کند.
+
+| کشور | پورت بالانسر | تست مستقیم Guardian | Shadowsocks محلی |
+|---|---:|---|---|
+| ایتالیا IT | 2001 | 21001–21003 | 19011–19013 |
+| بلژیک BE | 2002 | 22001–22003 | 19041–19043 |
+| دانمارک DK | 2003 | 23001–23003 | 19001–19003 |
+| اتریش AT | 2004 | 24001–24003 | 19031–19033 |
+| سوئیس CH | 2005 | 25001–25003 | 19021–19023 |
+
+پورت‌های مستقیم برای کپی در Guardian پس از فعال‌سازی جداگانهٔ پروفایل احراز هویت‌شده
+
+    21001,21002,21003,22001,22002,22003,23001,23002,23003,24001,24002,24003,25001,25002,25003
+
+## شروع کار
+
+۱. مشخصات میزبان، پورت‌ها، ظرفیت شبکه‌های Docker و وضعیت نود را طبق [راهنمای نصب](lab/README.md#preflight) ثبت کنید. اگر نود زیر بار است، اجازهٔ نصب به معنی اجازهٔ تغییر پروفایل نود نیست.
+
+۲. در یک نصب تازه روی میزبان تست، با کاربر root از مسیر زیر استفاده کنید. پیش از نصب از نسخهٔ بازبینی‌شدهٔ کد استفاده کنید.
+
+```bash
+git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
+cd /opt/pia-ss-lab/lab
+test -e config.local.json || install -m 600 config.example.json config.local.json
+python3 gateway.py countries
+python3 gateway.py plan
+bash install.sh
+bash stage.sh --first
+python3 gateway.py status
+```
+
+۳. اولین تونل در تنظیمات پیش‌فرض دانمارک است. کشور خروجی، سلامت نود و منابع را بررسی کنید. اگر آزمون موفق بود، ادامه دهید.
+
+```bash
+bash stage.sh
+python3 gateway.py status
+python3 gateway.py report
+```
+
+نصب به‌صورت خودکار پروفایل پاسارگارد را تغییر نمی‌دهد. تا وقتی ترافیک واقعی به این مسیرها هدایت نشود، گزارش ظرفیت فقط بار آزمایش و بررسی سلامت را نشان می‌دهد.
+
+## تغییر کشور و پورت
+
+فقط فایل محلی **lab/config.local.json** را ویرایش کنید. تغییرات نمونهٔ مخزن روی فایل محلی اعمال نمی‌شوند. ابتدا plan را ببینید. apply تنظیمات را ثبت می‌کند. stage فقط تونل‌های ثبت‌نشده را راه می‌اندازد.
+
+```bash
+python3 gateway.py plan
+python3 gateway.py apply
+bash stage.sh
+```
+
+اگر plan حذف یا بازسازی نشان داد، قبل از تأیید، بخش [مدیریت تغییرات](lab/README.md#changes) را بخوانید. تغییر تعداد یک کشور به بازسازی همهٔ کانتینرها نیاز ندارد. تغییر سراسری رمزنگاری یا MTU روی همهٔ تونل‌ها اثر می‌گذارد.
+
+## حفاظت از اطلاعات
+
+- نام کاربری و پسورد PIA در lab/.env روی میزبان ذخیره می‌شوند. کلیدها و پسوردهای تولیدی در lab/runtime/ می‌مانند.
+- فایل‌های محلی، خروجی JSON، نسخهٔ پشتیبان و محتوای کامل docker inspect را منتشر نکنید. دسترسی root یا Docker امکان مشاهدهٔ اسرار را دارد.
+- هیچ پل ارتباطی عمومی بدون احراز هویت برای تست نسازید. ترافیک UDP در این نسخه مسدود است.
+- بررسی سلامت، اتصال HTTPS را می‌سنجد. دسترسی به Gemini و وضعیت حساب را باید جداگانه با Guardian آزمایش کرد.
+
+## Development
+
+Run from lab/ with Python 3.10+ and Linux. No PIA credentials are required for offline tests.
+
+```bash
+python3 -m unittest -v
+for script in *.sh; do bash -n "$script"; done
+```
+
+CI also checks generated Compose and standalone Xray configurations. Review [AGENTS.md](AGENTS.md) before deploying. The original root-level compose.yaml and manager.py remain the legacy pilot.

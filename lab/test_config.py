@@ -100,3 +100,45 @@ class ConfigTests(unittest.TestCase):
         self.row['balancer_port']=5511
         after=layout.compose(layout.slots(self.cfg))
         self.assertEqual(preflight.changes(before,after,list(before['services'])),([],[],[]))
+
+    def test_existing_binary_reused(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(bootstrap,'ROOT',Path(tmp)), \
+             patch.object(bootstrap,'version',return_value='26.1.1'),patch.object(bootstrap,'download') as download:
+            target=Path(tmp)/'xray'
+            target.write_bytes(b'unchanged')
+            bootstrap.install()
+            download.assert_not_called()
+            self.assertEqual(target.read_bytes(),b'unchanged')
+
+    def test_bad_release_digest_never_installs(self):
+        def fake(url,path):
+            if path.name=='release':
+                path.write_text(json.dumps(dict(draft=False,prerelease=False,tag_name='v26.1.1',
+                    assets=[dict(name='Xray-linux-64.zip',digest='sha256:'+'0'*64,
+                    browser_download_url='https://github.com/XTLS/Xray-core/releases/download/v26.1.1/Xray-linux-64.zip')])))
+            else:
+                path.write_bytes(b'not authentic')
+        with tempfile.TemporaryDirectory() as tmp,patch.object(bootstrap,'ROOT',Path(tmp)), \
+             patch.object(bootstrap.platform,'machine',return_value='x86_64'), \
+             patch.dict(bootstrap.os.environ,{},clear=True),patch.object(bootstrap,'download',side_effect=fake):
+            with self.assertRaisesRegex(RuntimeError,'digest mismatch'):
+                bootstrap.install()
+            self.assertFalse((Path(tmp)/'xray').exists())
+
+    def test_rollback_failed_recreation(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(g,'D',Path(tmp)), \
+             patch.object(g,'inventory',return_value={c['country']:50 for c in self.cfg['countries']}), \
+             patch.object(g,'check_ports'),patch.object(g,'validate'),patch.object(g,'dc') as dc, \
+             patch.object(g,'checker') as checker,patch.object(g,'ready',return_value=False):
+            checker.return_value.__enter__.return_value.poll.return_value=None
+            g.configure(self.cfg)
+            g.render(g.ALL)
+            first=g.ALL[0].tag
+            previous=(Path(tmp)/'compose.json').read_bytes()
+            self.row['shadowsocks_port_start']=49101
+            g.configure(self.cfg)
+            with self.assertRaisesRegex(RuntimeError,'failed health'):
+                g.reconcile([first],'apply',True)
+            self.assertEqual(dc.call_count,2)
+            self.assertEqual(dc.call_args,call('up','-d','--no-deps','--force-recreate',first))
+            self.assertEqual((Path(tmp)/'compose.json').read_bytes(),previous)

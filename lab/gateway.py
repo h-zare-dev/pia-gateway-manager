@@ -150,7 +150,7 @@ def register(s):
             print(s.tag,'candidate failed',ip,flush=True)
     if changed:
         write(env(s),original)
-        if current:
+        if current and current not in used:
             dc('up','-d','--no-deps','--force-recreate',s.tag)
         else:
             dc('rm','-sf',s.tag)
@@ -199,8 +199,9 @@ def cycle(selected,action,child):
     for s,ms in latency.items():
         st=state(s)
         if action=='status':
-            print(s.tag,ms,'ms' if ms is not None else 'DOWN')
-            failed |= ms is None
+            ip,cc=exit_info(s) if ms is not None else (None,None)
+            print(s.tag,ms,'ms' if ms is not None else 'DOWN',ip,cc)
+            failed |= ms is None or cc!=s.cc.upper()
             continue
         if update(st,ms is not None,time.time()):
             due.append(s)
@@ -264,7 +265,7 @@ def reconcile(tags, action, confirm):
     if (removed or changed) and not confirm:
         raise RuntimeError('Review plan and pass --confirm-changes to retire/recreate listed slots')
     for s in ALL:
-        if s.tag in tags and not env(s).is_file():
+        if s.tag in tags and (not env(s).is_file() or env(s).is_symlink()):
             raise RuntimeError('Missing active secrets. Restore runtime backup.')
     with tempfile.TemporaryDirectory(dir=D) as tmp:
         tmp=Path(tmp)
@@ -341,6 +342,8 @@ def execute(args,parser):
         import metrics
         return metrics.report(D)
     if action in ('plan','apply'):
+        if action=='apply' and not (ROOT/'config.local.json').is_file():
+            raise RuntimeError('Missing config.local.json; refusing implicit defaults')
         configure(load_config())
         reconcile(tags,action,args.confirm_changes)
         return 0

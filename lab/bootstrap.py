@@ -41,7 +41,6 @@ def install():
     if target.exists():
         print('Keeping Xray',version(target))
         return
-    os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=ROOT,prefix='.install-') as tmp:
         tmp = Path(tmp)
         local = os.environ.get('XRAY_SOURCE')
@@ -75,4 +74,5 @@ def install():
 
 
 if __name__=='__main__':
+    os.umask(0o077)
     install()
