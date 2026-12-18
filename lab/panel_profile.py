@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 import os
-from layout import ROOT, slots
+from layout import ROOT, slots, load_config
 
 
 def build(template, fragment, items):
@@ -26,7 +26,7 @@ def build(template, fragment, items):
 if __name__=='__main__':
     os.umask(0o077)
     d=ROOT/'runtime'
-    cfg=build(json.loads(Path(sys.argv[1]).read_text()),json.loads((d/'panel.json').read_text()),slots())
+    cfg=build(json.loads(Path(sys.argv[1]).read_text()),json.loads((d/'panel.json').read_text()),slots(load_config(d/"applied.json")))
     sys.path.insert(0,str(ROOT.parent))
     from manager import atomic
     atomic(d/'pasarguard.json',json.dumps(cfg,indent=2)+'\n')

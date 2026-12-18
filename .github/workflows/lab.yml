@@ -6,14 +6,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: |
           cd lab
           python3 -m unittest -v
           for file in *.sh; do bash -n "$file"; done
           python3 gateway.py render
           docker compose -f runtime/compose.json config -q
-          docker pull ghcr.io/xtls/xray-core:latest
+      - name: Install verified standalone Xray
+        working-directory: lab
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 bootstrap.py
+      - name: Validate Xray profiles
+        working-directory: lab
+        run: |
           for file in probe test; do
-            docker run --rm --network none --user 0:0 -v "$PWD/runtime/$file.json:/config.json:ro" ghcr.io/xtls/xray-core:latest run -test -c /config.json
+            ./xray run -test -c "runtime/$file.json"
           done

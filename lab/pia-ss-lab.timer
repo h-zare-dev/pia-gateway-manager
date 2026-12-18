@@ -2,7 +2,7 @@
 Description=Check enrolled PIA lab slots
 [Timer]
 OnBootSec=90
-OnUnitInactiveSec=60
-AccuracySec=3
+OnUnitInactiveSec=15
+AccuracySec=1
 [Install]
 WantedBy=timers.target

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Isolated PIA lab controller. Python 3.10+, Linux, no pip dependencies."""
 import argparse
+import tempfile
+from preflight import changes, check_ports
+from layout import load_config
 import concurrent.futures
 import contextlib
 import fcntl
@@ -22,44 +25,50 @@ run = pia.run
 read = pia.env_read
 write = pia.atomic
 XRAY = os.getenv('LAB_XRAY',str(ROOT/'xray'))
-ALL = slots()
+SETTINGS = load_config(ROOT/"config.example.json")
+ALL = slots(SETTINGS)
 
 
 def save(path, data):
     write(path,json.dumps(data,indent=2)+'\n')
 
 
-def dc(*args):
+def dc(*args,folder=D):
     return run(['docker','compose','--env-file','/dev/null','-p',PROJECT,
-                '-f',str(D/'compose.json'),*args],timeout=150).decode().strip()
+                '-f',str(folder/'compose.json'),*args],timeout=150).decode().strip()
 
 
 def env(s):
     return D/(s.tag+'.env')
 
 
-def render(items):
+def model(items):
+    return compose(items,**SETTINGS['wireguard'],cipher=SETTINGS['shadowsocks']['cipher'])
+
+
+def render(items,folder=None):
+    folder=folder or D
     passwords={}
     for s in items:
-        if not env(s).exists():
-            write(env(s),'SHADOWSOCKS_PASSWORD='+secrets.token_hex(24)+'\n')
-        passwords[s.tag]=read(env(s))['SHADOWSOCKS_PASSWORD']
-    save(D/'compose.json',compose(items,int(os.getenv('LAB_MTU','1280'))))
+        if not (folder/env(s).name).exists():
+            write((folder/env(s).name),'SHADOWSOCKS_PASSWORD='+secrets.token_hex(24)+'\n')
+        passwords[s.tag]=read((folder/env(s).name))['SHADOWSOCKS_PASSWORD']
+    save(folder/'compose.json',model(items))
     for mode in ('test','panel','probe'):
-        save(D/(mode+'.json'),export(items,passwords,mode))
-    write(D/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
+        save(folder/(mode+'.json'),export(items,passwords,mode,SETTINGS['shadowsocks']['cipher']))
+    write(folder/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
         f'{s.cc},{s.balance},{s.test},{s.ss},{s.tag}\n' for s in items))
 
 
-def validate():
-    dc('config','-q')
+def validate(folder=D):
+    dc('config','-q',folder=folder)
     for name in ('test','probe'):
-        run([XRAY,'run','-test','-c',str(D/(name+'.json'))])
+        run([XRAY,'run','-test','-c',str(folder/(name+'.json'))])
 
 
 @contextlib.contextmanager
-def checker():
-    with sp.Popen([XRAY,'run','-c',str(D/'probe.json')],stdout=sp.DEVNULL,
+def checker(folder=D):
+    with sp.Popen([XRAY,'run','-c',str(folder/'probe.json')],stdout=sp.DEVNULL,
                   stderr=sp.DEVNULL) as child:
         try:
             time.sleep(.6)
@@ -141,7 +150,7 @@ def register(s):
             print(s.tag,'candidate failed',ip,flush=True)
     if changed:
         write(env(s),original)
-        if current:
+        if current and current not in used:
             dc('up','-d','--no-deps','--force-recreate',s.tag)
         else:
             dc('rm','-sf',s.tag)
@@ -166,7 +175,7 @@ def update(st,healthy,now):
         st.update(fails=0,next=0)
         return False
     st['fails']+=1
-    return st['fails']>=3 and now>=st['next']
+    return st['fails']>=SETTINGS['healthcheck']['failure_threshold'] and now>=st['next']
 
 
 def recover(s):
@@ -190,8 +199,9 @@ def cycle(selected,action,child):
     for s,ms in latency.items():
         st=state(s)
         if action=='status':
-            print(s.tag,ms,'ms' if ms is not None else 'DOWN')
-            failed |= ms is None
+            ip,cc=exit_info(s) if ms is not None else (None,None)
+            print(s.tag,ms,'ms' if ms is not None else 'DOWN',ip,cc)
+            failed |= ms is None or cc!=s.cc.upper()
             continue
         if update(st,ms is not None,time.time()):
             due.append(s)
@@ -211,7 +221,7 @@ def cycle(selected,action,child):
         s=min(due,key=lambda x:state(x)['next'])
         st=state(s)
         start=time.time()
-        st['next']=int(start)+900
+        st['next']=int(start)+SETTINGS['healthcheck']['cooldown']
         save(D/(s.tag+'.state'),st)
         if child.poll() is not None:
             raise RuntimeError('probe exited')
@@ -223,63 +233,174 @@ def cycle(selected,action,child):
     return 0
 
 
+def configure(cfg):
+    global ALL, SETTINGS
+    ALL = slots(cfg)
+    SETTINGS = cfg
+
+
+def inventory():
+    data = json.loads(pia.curl([pia.LIST]).splitlines()[0])
+    codes = {r.get('country','').upper() for r in data['regions']}
+    return {cc:len(pia.candidates(data,cc)) for cc in sorted(codes) if len(cc)==2}
+
+
+def reconcile(tags, action, confirm):
+    """Validate a candidate separately, then change only affected lab services."""
+    previous = D/'compose.json'
+    old = json.loads(previous.read_text()) if previous.exists() else {'services':{}}
+    if set(tags)-old['services'].keys():
+        raise RuntimeError('Missing prior Compose state. Restore runtime backup.')
+    new = model(ALL)
+    removed, changed, added = changes(old,new,tags)
+    print('Retire:',removed,'Recreate:',changed,'Pending enrollment:',added)
+    check_ports(ALL,tags)
+    available = inventory()
+    for cc in sorted({s.cc for s in ALL}):
+        count = available.get(cc.upper(),0)
+        if count < sum(s.cc==cc for s in ALL):
+            raise RuntimeError(f'{cc}: only {count} eligible PIA endpoints')
+    if action=='plan':
+        return
+    if (removed or changed) and not confirm:
+        raise RuntimeError('Review plan and pass --confirm-changes to retire/recreate listed slots')
+    for s in ALL:
+        if s.tag in tags and (not env(s).is_file() or env(s).is_symlink()):
+            raise RuntimeError('Missing active secrets. Restore runtime backup.')
+    with tempfile.TemporaryDirectory(dir=D) as tmp:
+        tmp=Path(tmp)
+        for s in ALL:
+            if env(s).exists():
+                (tmp/env(s).name).symlink_to(env(s))
+        render(ALL,tmp)
+        validate(tmp)
+        # Keep the previous manifest for rollback during rolling updates.
+        attempted=[]
+        try:
+            if changed:
+                with checker(tmp) as child:
+                    for tag in changed:
+                        if child.poll() is not None:
+                            raise RuntimeError('candidate probe exited')
+                        attempted.append(tag)
+                        dc('up','-d','--no-deps','--force-recreate',tag,folder=tmp)
+                        if not ready(next(s for s in ALL if s.tag==tag)):
+                            raise RuntimeError('failed health check: '+tag)
+        except Exception:
+            for tag in reversed(attempted):
+                dc('up','-d','--no-deps','--force-recreate',tag)
+            raise
+        for tag in removed:
+            dc('rm','-sf',tag)
+            tags.remove(tag)
+            save(D/'active.json',tags)
+        for p in tmp.iterdir():
+            if not p.is_symlink():
+                p.replace(D/p.name)
+        save(D/'applied.json',SETTINGS)
+        (D/'pasarguard.json').unlink(missing_ok=True)
+    print('Configuration applied. Enroll pending slots using stage.sh.')
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['render','validate','start','status','refresh',
-                                         'check','report','remove'])
+                    'check','report','remove','plan','apply','countries'])
     parser.add_argument('tags',nargs='*')
+    parser.add_argument('--confirm-changes',action='store_true')
     args=parser.parse_args()
+    if args.action=='countries':
+        for code,count in inventory().items():
+            if count: print(code,count)
+        return 0
     os.umask(0o077)
     D.mkdir(mode=0o700,exist_ok=True)
     if D.is_symlink() or D.stat().st_mode & 0o077:
         raise RuntimeError('unsafe runtime permissions')
     with (D/'lock').open('w') as lock:
-        if args.action=="check":
+        if args.action=='check':
             try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError: return 0
         else:
             fcntl.flock(lock,fcntl.LOCK_EX)
-        active=D/'active.json'
-        tags=json.loads(active.read_text()) if active.exists() else []
-        known={s.tag:s for s in ALL}
-        if set(tags+args.tags)-known.keys():
-            parser.error('unknown or removed slot')
-        if args.action=='remove':
-            if args.tags: parser.error('remove is lab-wide')
-            if (D/'compose.json').exists():
-                dc('down')
-            save(active,[])
-            return 0
-        if args.action=='report':
-            import metrics
-            return metrics.report(D)
+        return execute(args,parser)
+
+
+def execute(args,parser):
+    active=D/'active.json'
+    applied=D/'applied.json'
+    tags=json.loads(active.read_text()) if active.exists() else []
+    action=args.action
+    if args.tags and action not in ('status','start','refresh'):
+        parser.error('unexpected tags')
+    if action=='remove':
+        if (D/'compose.json').exists():
+            dc('down')
+        save(active,[])
+        return 0
+    if action=='report':
+        import metrics
+        return metrics.report(D)
+    if action in ('plan','apply'):
+        if action=='apply' and not (ROOT/'config.local.json').is_file():
+            raise RuntimeError('Missing config.local.json; refusing implicit defaults')
+        configure(load_config())
+        reconcile(tags,action,args.confirm_changes)
+        return 0
+    if action in ('render','validate'):
+        if tags or applied.exists():
+            raise RuntimeError('Installed lab: use plan and apply')
+        configure(load_config())
         render(ALL)
-        if args.action=='render': return 0
-        if args.action=='validate':
-            validate()
+        if action=='validate':validate()
+        return 0
+    if not applied.exists():
+        raise RuntimeError('Run apply before managing slots')
+    configure(load_config(applied))
+    known={s.tag:s for s in ALL}
+    if set(tags+args.tags)-known.keys():
+        parser.error('unknown or removed slot')
+    if action=='refresh' and len(args.tags)!=1:
+        parser.error('refresh requires exactly one tag')
+    if action=='start' and not args.tags:
+        parser.error('start requires explicit tags')
+    if action!='start' and set(args.tags)-set(tags):
+        parser.error('inactive slot')
+    selected=[known[t] for t in (args.tags or tags)]
+    if not selected:return 0
+    if action=='start':
+        check_ports(ALL,tags)
+        selected=[s for s in selected if s.tag not in tags]
+        if not selected:return 0
+    if action=='check':
+        tick=D/'last-check'
+        if tick.exists() and time.time()-tick.stat().st_mtime < SETTINGS['healthcheck']['interval']:
             return 0
-        if args.action=='refresh' and len(args.tags)!=1:
-            parser.error('refresh requires exactly one tag')
-        if args.action=='start' and not args.tags:
-            parser.error('start requires explicit tags')
-        if args.action!='start' and set(args.tags)-set(tags):
-            parser.error('inactive slot')
-        selected=[known[t] for t in (args.tags or tags)]
-        if not selected: return 0
-        with checker() as child:
-            if args.action in ('check','status'):
-                return cycle(selected,args.action,child)
-            if not pia.probe(): raise RuntimeError('direct probe failed')
-            for s in selected:
-                if child.poll() is not None: return 1
-                if args.action=='refresh':
-                    if not register(s):return 1
-                elif probe(s) is None:
-                    if not recover(s):return 1
-                if s.tag not in tags:
-                    tags.append(s.tag)
-                    save(active,tags)
-                print(s.tag,'ready',*exit_info(s),flush=True)
+        tick.touch()
+    with checker() as child:
+        if action in ('check','status'):
+            return cycle(selected,action,child)
+        if not pia.probe():raise RuntimeError('direct probe failed')
+        for s in selected:
+            if child.poll() is not None:return 1
+            if action=='refresh':
+                if not register(s):return 1
+            else:
+                current=read(env(s)).get('WIREGUARD_ENDPOINT_IP')
+                reserved={read(env(t)).get('WIREGUARD_ENDPOINT_IP') for t in ALL
+                          if t.cc==s.cc and t.tag in tags}
+                if current and current not in reserved:
+                    dc('up','-d','--no-deps',s.tag)
+                    ok=ready(s)
+                else:
+                    ok=False
+                if not ok and not register(s):return 1
+                tags.append(s.tag)
+                save(active,tags)
+            ip,cc=exit_info(s)
+            print(s.tag,'ready',ip,cc,flush=True)
+            if cc!=s.cc.upper():
+                raise RuntimeError('exit country unverified, pause expansion: '+s.tag)
     return 0
 
 
@@ -287,5 +408,5 @@ if __name__=='__main__':
     try:
         sys.exit(main())
     except (OSError,ValueError,RuntimeError,KeyError,sp.TimeoutExpired) as exc:
-        print('Lab stopped:',type(exc).__name__,str(exc) if isinstance(exc,RuntimeError) else '')
+        print('Lab stopped:',type(exc).__name__,str(exc) if isinstance(exc,(RuntimeError,ValueError)) else '')
         sys.exit(1)

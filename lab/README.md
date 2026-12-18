@@ -1,96 +1,142 @@
-# PIA SS lab 0.2.0
+# Installation and operations · 0.2.1
 
-Independent of the original pilot. Python imports only the original PIA helpers.
-Never run the root pilot installer for this lab. Do not copy production keys.
-One Gluetun instance per slot, private bridge per slot, kernel WireGuard,
-25s keepalive, MTU 1280, AES-128-GCM Shadowsocks TCP only. No HTTP proxy,
-additional proxy containers or public proxy listeners. Local processes on
-the host are trusted. Use a dedicated test PIA account if isolation is needed.
+[Persian overview](../README.md) · [Agent checklist](../AGENTS.md) · [Configuration](config.example.json)
 
-|Country|Balance|Guardian direct|SS loopback|Probe loopback|
-|---|---|---|---|---|
-|IT|2001|21001-21003|19011-19013|39011-39013|
-|BE|2002|22001-22003|19041-19043|39041-39043|
-|DK|2003|23001-23003|19001-19003|39001-39003|
-|AT|2004|24001-24003|19031-19033|39031-39033|
-|CH|2005|25001-25003|19021-19023|39021-39023|
+The lab runs one Gluetun container per slot. Each has a separate bridge, WireGuard registration and local Shadowsocks password. Only the lab timer and optional test process run outside those containers. All instructions assume root, Linux and the lab/ working directory.
 
-These are new mappings. Austria replaces Germany in group four. Guardian
-needs authenticated client links for the final VLESS profile. The direct
-ports bypass balancing. Availability probes check HTTPS, not Gemini eligibility.
+## Preflight
 
-## Installation contract
+Requirements: Python 3.10+, Git, curl with CA certificates, Docker Engine with Compose v2, systemd, util-linux (nsenter), iproute2, wireguard-tools (wg), kernel WireGuard and /dev/net/tun. Use a disposable test host or an approved isolated path. The guarded stage script expects the existing PasarGuard container to be named node.
 
-Linux root, Python 3.10+, systemd, curl, Docker Engine with Compose v2,
-wireguard-tools, nsenter, /dev/net/tun and a trusted standalone executable
-at lab/xray matching the deployed Xray version. Use a fresh checkout at
-/opt/pia-ss-lab on a test host only. Audit CPU, memory, node health, port
-occupancy and Docker address pools before installation. Fifteen new bridges
-need fifteen free subnets. Check for an existing project named pia-ss-lab,
-unit names and directory conflicts. Do not reuse another installation.
-The guard assumes a running container named node. No script reloads it.
+```bash
+hostname
+uname -r
+python3 --version
+docker compose version
+docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Networks}}'
+docker inspect -f '{{.Id}} {{.State.Pid}} {{.RestartCount}} {{.State.Status}} {{.StartedAt}}' node
+docker network ls
+ss -lntup
+free -h
+df -h /
+vmstat 1 6
+test -c /dev/net/tun
+```
 
-From lab/, run bash install.sh. Enter PIA credentials interactively or supply
-a mode 600 lab/.env with literal PIA_USER and PIA_PASS lines. Do not use
-shell quotes. The timer only manages enrolled slots. Run bash stage.sh --first
-to enroll dk-01, then python3 gateway.py status and verify the exit. Only
-after verification run bash stage.sh to expand one at a time. Stop if peers
-are missing, country checks disagree or performance degrades. The guard checks
-node identity, PID, running state and restarts, CPU and RAM around each slot.
-It cannot guarantee application health. Verify panel connectivity separately.
+Record the existing node, its health, panel connectivity and listeners. Check that the project name pia-ss-lab, systemd unit names and /opt/pia-ss-lab are free for a new installation. Each slot needs a free Docker bridge subnet. Check subnet overlap with private routes. Never replace existing resources. Docker creates normal bridge and firewall rules. A shared host has shared CPU and network limits.
 
-For one slot use python3 gateway.py start pia-it-01. The command is idempotent
-for healthy slots. For targeted forced registration only, run python3 gateway.py
-refresh pia-it-01 (interrupts the selected slot). The controller prefers the
-existing endpoint and key then tries unused alternatives. No independent
-candidate means a failed start. Different endpoints can share egress IPs.
-Keep layout.json stable after enrollment. Each entry is [group, count, SS base].
-Change replica counts before commissioning. Changing MTU via LAB_MTU affects
-generated Compose only and requires deliberately recreating a lab slot.
-Keep a consistent environment for both timer and CLI.
+## Install
 
-## Health, observation and rollback
+Use a fresh directory. For a PR checkout, select the reviewed branch or commit explicitly and verify git rev-parse HEAD. The root pilot is unrelated.
 
-The timer invokes check about 60s after the previous run. A temporary Xray
-process tests SOCKS inbound → actual SS outbound → HTTPS 204. After three
-consecutive failed checks with working host Internet, one due slot is restarted
-and tested before attempting registration. Failed attempts have a 15 minute
-cooldown. API tokens are transient. Gluetun can also self-heal. Recovery
-can break existing streams. Country checks are diagnostic every 15 minutes.
-They do not automatically eject a tunnel. Look for wrong or duplicate exits.
+```bash
+git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
+cd /opt/pia-ss-lab/lab
+python3 -m unittest -v
+test -e config.local.json || install -m 600 config.example.json config.local.json
+python3 gateway.py countries
+python3 gateway.py plan
+bash install.sh
+bash stage.sh --first
+python3 gateway.py status
+```
 
-Use python3 gateway.py report for a rolling 72h sample summary. Raw hourly
-runtime/metrics files include exit addresses, WG throughput estimates,
-handshake age, restart count, last recovery duration, CPU, RAM and latency.
-Availability is successful observations / observations, not wall-clock uptime.
-No enrollment means no samples. Missing samples and resets are not zero load.
-After 72h of **real traffic**, inspect CPU p95, headroom and failure history.
-Do not infer peak capacity from idle containers.
+The installer validates the desired settings and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the latest stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
 
-bash uninstall.sh disables the lab timer and removes only the named lab
-Compose project. It retains runtime secrets and credentials for recovery.
-Never run global prune. If an initial deployment failed, inspect lab resources
-before retrying. Back up lab/.env and lab/runtime securely before upgrades.
+Enter credentials interactively without recording the terminal. Alternatively, provision lab/.env with mode 0600, literal PIA_USER and PIA_PASS lines, no shell quoting. Do not copy the pilot credentials or keys. Treat Docker access as privileged. The installer enables pia-ss-lab.timer. It does not enroll any new slots. Stage checks the existing node identity and samples CPU and RAM around each slot. The first slot is DK if enabled, otherwise the first configured country.
 
-## Outputs and validation
+Check the first exit, kernel interface and host health before expanding. Substitute the correct service name for a custom layout.
 
-python3 gateway.py render is offline. runtime/ports.csv contains no passwords.
-All JSON and env files in runtime/ are private. validate checks Compose and
-both standalone configs. probe.json uses independent ports. test.json binds
-all twenty loopback SOCKS ports only when manually started on a free host.
-Never start it if the node owns any such port. panel.json is a merge fragment.
-python3 panel_profile.py /secure/template.json generates a dedicated
-runtime/pasarguard.json using only the encrypted VLESS_TCP_NOTLS_WIRE
-inbound from the template, empty clients for panel injection and exactly the
-listed ports. It deliberately omits unrelated inbounds, DNS, old routes and
-keys for old outbounds. Validate with ./xray run -test -c runtime/pasarguard.json
-before separate panel review. Do not replace an existing node profile.
+```bash
+cid=$(docker ps -q --filter label=com.docker.compose.project=pia-ss-lab --filter label=com.docker.compose.service=pia-dk-01)
+pid=$(docker inspect -f '{{.State.Pid}}' "$cid")
+nsenter -t "$pid" -n ip -d link show type wireguard
+python3 gateway.py status pia-dk-01
+bash stage.sh
+python3 gateway.py status
+systemctl list-timers --all pia-ss-lab.timer
+```
 
-LeastLoad uses observation quality and can prefer two healthy candidates.
-Default and fallback are BLOCK. UDP is blocked in this TCP trial. Use TCP
-DNS/DoH for clients. Before any rollout, check each exit, stop a lab-only
-slot and verify new connections after observation, verify recovery, and
-test total country failure on an isolated test instance for direct leaks.
-No active failover test is performed automatically.
+A country mismatch pauses stage after registration. Verify geolocation and the observed IP before resuming. Stage skips enrolled slots, including unhealthy ones. Use status to verify them. The 5-second gate is just a sample. Stop expansion if node health deteriorates.
 
-Run python3 -m unittest -v in lab/. CI uses dummy secrets and never contacts PIA.
+## Changes
+
+Edit config.local.json only. It is ignored by Git. Never run git clean -x. Keep an encrypted, access-controlled backup of this file, .env and runtime/ before changing versions or retiring slots.
+
+| Key | Meaning |
+|---|---|
+| wireguard.mtu | 1280–1420, default 1280 |
+| wireguard.keepalive | 1–65535 seconds, default 25 |
+| shadowsocks.cipher | aes-128-gcm, aes-256-gcm or chacha20-ietf-poly1305 |
+| healthcheck.interval | Minimum seconds between checks, 15–3600. The timer polls approximately every 15 seconds after completion. |
+| healthcheck.failure_threshold | Consecutive failed samples, 1–100 |
+| healthcheck.cooldown | Seconds before retry after an unsuccessful recovery, 0–86400 |
+| country | Unique two-letter PIA country code. Use countries to discover available codes. |
+| enabled | Boolean. Keep at least one country enabled. |
+| replicas | 1–99, bounded by distinct eligible endpoints and host resources |
+| balancer_port | One port for the country |
+| test_port_start | First direct test port |
+| shadowsocks_port_start | First private SS port |
+| probe_port_start | First private transient checker port |
+
+Each start port reserves replicas consecutive TCP ports. All enabled ranges must be disjoint, within 1–65535. Private SS and probe conflicts block deployment. Public port conflicts warn because the installer never binds the profile. Resolve those before running test.json or activating a profile.
+
+Example country object to insert into the countries array after verifying availability and capacity:
+
+```json
+{
+  "country": "JP",
+  "enabled": true,
+  "replicas": 2,
+  "balancer_port": 2006,
+  "test_port_start": 26001,
+  "shadowsocks_port_start": 19051,
+  "probe_port_start": 39051
+}
+```
+
+```bash
+python3 gateway.py plan
+python3 gateway.py apply
+bash stage.sh
+python3 gateway.py status
+```
+
+- plan is read-only for Docker. It compares with the last applied manifest and queries eligible PIA endpoints. More endpoints do not guarantee distinct exit IPs.
+- apply validates candidate files before activation. It preserves passwords and registrations. A changed balancer or test port only changes generated profiles. New replicas remain pending until stage. Rebuild the panel profile after applying.
+- Reducing replicas retires the highest numbered slots. Disabling a country retires that country's enrolled slots. Removed slot secrets remain on disk. A changed SS port or global cipher, MTU or keepalive requires recreation. Review the printed lists and run **python3 gateway.py apply --confirm-changes** only if these interruptions are authorized. Coordinate any SS port or cipher changes with the panel separately. Changing all slots may interrupt every country.
+- The manager serializes writes. It attempts rollback on failed recreation. This is not a transaction across Docker and PIA. Check status and inspect the manifest after an interrupted apply. A direct swap of occupied SS ports is rejected. Use a free intermediate range.
+- The timer uses runtime/applied.json, not unfinished edits. The default 60s interval is a minimum, not a deadline. Timeouts and recovery extend the cycle.
+
+## Profiles and Guardian
+
+runtime/ports.csv provides the mapping. runtime/probe.json is managed automatically. runtime/test.json is a standalone **loopback-only SOCKS test**. It is not a public VLESS profile. Only run it when every test and balancer port is free. Example in two terminals:
+
+```bash
+./xray run -c runtime/test.json
+```
+
+```bash
+curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:23001 https://1.1.1.1/cdn-cgi/trace
+curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:2003 https://1.1.1.1/cdn-cgi/trace
+```
+
+Allow time for observation before checking the balancer. Stop only the foreground test with Ctrl+C. Repeat for each slot and country. LeastLoad uses observed quality, not byte counts. BLOCK is the default and explicit fallback. Verify no direct egress in an isolated all-down test. Existing TCP sessions can break on failure.
+
+runtime/panel.json is a sensitive fragment. To generate a **dedicated** profile from a trusted encrypted VLESS inbound, run:
+
+```bash
+python3 panel_profile.py /secure/template.json
+./xray run -test -c runtime/pasarguard.json
+```
+
+The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protected by VLESS Encryption, TLS or REALITY. Clients are cleared for panel injection. Other inbounds, old routing and DNS are omitted. An existing profile must never be overwritten automatically. The node must reach the host loopback. Review the generated profile and client settings before authorizing a separate import. Guardian requires authenticated links. UDP is blocked, use TCP DNS or DoH as appropriate.
+
+## Recovery, reporting and rollback
+
+- python3 gateway.py check is interval-gated. The manager tests HTTPS 204 over each real SS path, checks direct Internet before recovery, and attempts one due slot per cycle. It restarts that slot first, then tries registration and unused candidates. A single failed health check does not imply key expiry.
+- python3 gateway.py refresh pia-dk-01 forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
+- python3 gateway.py report summarizes the rolling last 72 hours and lifetime recovery counts. Private hourly logs in runtime/metrics include CPU, memory, country observations, endpoint, latency, handshake age and estimated tunnel throughput. Availability is sample-based. Gaps are not uptime. No customer load means no capacity benchmark.
+- Check systemctl status pia-ss-lab.timer and journalctl -u pia-ss-lab.service -n 40. Redact network details before sharing. Missing endpoints, invalid credentials and occupied ports require correcting the specific cause. Never disable TLS verification.
+- Upgrade from 0.2.0: back up the old layout and runtime first. Translate any customized layout.json or LAB_MTU settings into config.local.json before installation. Stop only the lab timer and wait for its current job to finish. Review and update the checkout, rerun install.sh, review plan, then stage pending slots. If the installer stops on destructive changes, review and explicitly apply them before rerunning it. No changes to the root pilot are required.
+- To revert a configuration restore the prior local settings, plan, apply and stage. To remove the lab run bash uninstall.sh. Only lab units and the named Compose project are targeted. Local secrets, metrics and Xray remain on disk. Inspect any retired, unused project bridges separately. Do not prune Docker globally.
