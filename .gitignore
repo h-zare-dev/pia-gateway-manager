@@ -14,3 +14,7 @@ lab/secrets/
 lab/metrics/
 lab/*.local.*
 lab/xray
+lab/*.json.bak
+lab/*.env
+lab/*template*.json
+lab/*.pem

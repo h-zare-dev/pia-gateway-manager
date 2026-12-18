@@ -1,0 +1,32 @@
+"""Generate an offline, dedicated PasarGuard profile from a trusted inbound."""
+import json
+from pathlib import Path
+import sys
+import os
+from layout import ROOT, slots
+
+
+def build(template, fragment, items):
+    matches=[i for i in template['inbounds'] if i.get('tag')=='VLESS_TCP_NOTLS_WIRE']
+    if len(matches)!=1 or matches[0]['protocol']!='vless':
+        raise ValueError('Expected exactly one VLESS_TCP_NOTLS_WIRE inbound')
+    inbound=matches[0].copy()
+    inbound['settings']=dict(inbound['settings'],clients=[])
+    inbound['settings'].pop('users',None)
+    security=inbound.get('streamSettings',{}).get('security','none')
+    if security not in ('tls','reality') and inbound['settings'].get('decryption','none') in ('','none',None):
+        raise ValueError('Encrypted VLESS, TLS or REALITY required')
+    ports=sorted({p for s in items for p in (s.test,s.balance)})
+    inbound['port']=','.join(map(str,ports))
+    if {s.tag for s in items}!={o['tag'] for o in fragment['outbounds'] if o['tag']!='BLOCK'}:
+        raise ValueError('Render the current layout first')
+    return dict(fragment,inbounds=[inbound],log={'loglevel':'warning'})
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    d=ROOT/'runtime'
+    cfg=build(json.loads(Path(sys.argv[1]).read_text()),json.loads((d/'panel.json').read_text()),slots())
+    sys.path.insert(0,str(ROOT.parent))
+    from manager import atomic
+    atomic(d/'pasarguard.json',json.dumps(cfg,indent=2)+'\n')

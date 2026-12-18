@@ -8,3 +8,8 @@ Clone this repository under `/opt/pia-gateway-pilot` as root: `git clone https:/
 Only after all three slots work: `sudo install -m 644 pia-gateway.service pia-gateway.timer /etc/systemd/system/; sudo systemctl daemon-reload; sudo systemctl enable --now pia-gateway.timer`. Check logs: `sudo journalctl -u pia-gateway.service -n 100 --no-pager`.
 
 Stop timer: `sudo systemctl disable --now pia-gateway.timer`; stop project: `sudo docker compose --env-file /dev/null down`. These commands apply only to this Compose project. Keep test ports loopback-only. Do not point production Xray at the pilot. Xray in host networking can use localhost:18881–18883; a bridge-network container needs a different private network arrangement. No real PIA registration or Docker runtime test was done in packaging environment. Test kill switch and country/egress IP independently before use. Source architecture based on the previously provided pia-wire scripts; do not publish third-party code without permission.
+
+
+## 0.2.0 isolated Shadowsocks lab
+
+See [lab/README.md](lab/README.md). The root pilot remains independent.
