@@ -4,3 +4,13 @@ cfg/
 __pycache__/
 *.pyc
 *.log
+
+compose.override.*
+*.bak
+*.pass
+*.key
+lab/runtime/
+lab/secrets/
+lab/metrics/
+lab/*.local.*
+lab/xray
