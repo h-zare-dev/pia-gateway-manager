@@ -1,4 +1,5 @@
-"""Pure generation: the second field of each country is its replica count."""
+"""Validated local settings and deterministic Xray and Compose generation."""
+import re
 import json
 from pathlib import Path
 from dataclasses import dataclass
@@ -17,39 +18,87 @@ class Slot:
     ss: int
     test: int
     balance: int
+    probe: int
 
     @property
     def tag(self):
         return f'pia-{self.cc}-{self.n:02}'
 
-    @property
-    def probe(self):
-        return 39000 + self.ss - 19000
+LOCAL = ROOT/'config.local.json'
+EXAMPLE = ROOT/'config.example.json'
+CIPHERS = (METHOD, 'aes-256-gcm', 'chacha20-ietf-poly1305')
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate configuration key')
+    return result
+
+
+def load_config(path=None):
+    if path is None:
+        path = LOCAL if LOCAL.exists() else EXAMPLE
+    return json.loads(path.read_text(), object_pairs_hook=unique)
+
+
+def number(value, low, high, field):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f'{field} must be an integer in {low}..{high}')
+    return value
+
+
+def fields(obj, required):
+    if not isinstance(obj, dict) or set(obj) != set(required.split()):
+        raise ValueError('expected fields: '+required)
 
 
 def slots(spec=None):
     if spec is None:
-        spec = json.loads((ROOT/'layout.json').read_text())
-    result = []
-    used = set()
-    for cc, (group, count, base) in spec.items():
-        if cc not in NAMES or not all(type(v) is int for v in (group,count,base)):
-            raise ValueError('bad country or port')
-        if not (1 <= group <= 5 and 1 <= count <= 9 and 19000 <= base <= 19990):
-            raise ValueError('out of range')
-        for n in range(1, count+1):
-            s = Slot(cc,n,base+n-1,20000+group*1000+n,2000+group)
-            for port in [s.ss,s.probe,s.test]+([s.balance] if n==1 else []):
+        spec = load_config()
+    fields(spec,'countries wireguard healthcheck shadowsocks')
+    wg, health = spec['wireguard'], spec['healthcheck']
+    fields(wg,'mtu keepalive')
+    fields(health,'interval failure_threshold cooldown')
+    fields(spec['shadowsocks'],'cipher')
+    number(wg['mtu'],1280,1420,'mtu')
+    number(wg['keepalive'],1,65535,'keepalive')
+    number(health['interval'],15,3600,'interval')
+    number(health['failure_threshold'],1,100,'failure_threshold')
+    number(health['cooldown'],0,86400,'cooldown')
+    if spec['shadowsocks']['cipher'] not in CIPHERS:
+        raise ValueError('unknown cipher')
+    result, used, countries = [], set(), set()
+    if not isinstance(spec['countries'],list):
+        raise ValueError('countries must be a list')
+    for row in spec['countries']:
+        fields(row,'country enabled replicas balancer_port test_port_start shadowsocks_port_start probe_port_start')
+        code = row['country']
+        if not isinstance(code,str) or not re.fullmatch('[A-Za-z]{2}',code):
+            raise ValueError('expected two ASCII letters')
+        cc = code.lower()
+        if cc in countries or type(row['enabled']) is not bool:
+            raise ValueError('duplicate country or invalid enabled flag')
+        countries.add(cc)
+        count = number(row['replicas'],1,99,'replicas')
+        bal = number(row['balancer_port'],1,65535,'balancer_port')
+        ss, test, probe = [number(row[k],1,65536-count,k) for k in
+                           ('shadowsocks_port_start','test_port_start','probe_port_start')]
+        if not row['enabled']:
+            continue
+        for i in range(count):
+            s = Slot(cc,i+1,ss+i,test+i,bal,probe+i)
+            for port in [s.ss,s.probe,s.test]+([bal] if i==0 else []):
                 if port in used:
-                    raise ValueError('duplicate port')
+                    raise ValueError(f'duplicate port {port}')
                 used.add(port)
             result.append(s)
     if not result:
-        raise ValueError('empty layout')
+        raise ValueError('keep at least one enabled country')
     return result
 
 
-def compose(items, mtu=1280):
+def compose(items, mtu=1280, keepalive=25, cipher=METHOD):
     if not 1280 <= mtu <= 1420:
         raise ValueError('unsupported MTU')
     services = {}
@@ -62,14 +111,14 @@ def compose(items, mtu=1280):
             logging=dict(driver='json-file',options={'max-size':'5m','max-file':'2'}),
             environment=dict(VPN_SERVICE_PROVIDER='custom',VPN_TYPE='wireguard',
                 WIREGUARD_IMPLEMENTATION='kernelspace',WIREGUARD_MTU=str(mtu),
-                WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL='25s',
+                WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=f'{keepalive}s',
                 WIREGUARD_ALLOWED_IPS='0.0.0.0/0',FIREWALL='on',
                 FIREWALL_INPUT_PORTS='8388',HTTPPROXY='off',SHADOWSOCKS='on',
-                SHADOWSOCKS_CIPHER=METHOD,SHADOWSOCKS_LISTENING_ADDRESS=':8388'))
+                SHADOWSOCKS_CIPHER=cipher,SHADOWSOCKS_LISTENING_ADDRESS=':8388'))
     return dict(name=PROJECT,services=services,networks={s.tag:{} for s in items})
 
 
-def export(items, passwords, mode='test'):
+def export(items, passwords, mode='test', cipher=METHOD):
     """test = private loopback SOCKS, probe = individual only, panel = merge fragment."""
     if mode not in ('test','probe','panel') or not items:
         raise ValueError('invalid export')
@@ -91,14 +140,14 @@ def export(items, passwords, mode='test'):
         route['rules'].append(rule)
 
     for s in items:
-        server = dict(address='127.0.0.1',port=s.ss,method=METHOD,password=passwords[s.tag])
+        server = dict(address='127.0.0.1',port=s.ss,method=cipher,password=passwords[s.tag])
         cfg['outbounds'].append(dict(tag=s.tag,protocol='shadowsocks',
                                      settings={'servers':[server]}))
         bind(s.probe if mode=='probe' else s.test,s.tag)
     if mode!='probe':
         for cc in dict.fromkeys(s.cc for s in items):
             group = [s for s in items if s.cc==cc]
-            tag = 'balancer-pia-'+NAMES[cc]
+            tag = 'balancer-pia-'+NAMES.get(cc,cc)
             route['balancers'].append(dict(tag=tag,selector=[s.tag for s in group],
                 fallbackTag='BLOCK',strategy=dict(type='leastLoad',
                     settings=dict(expected=min(2,len(group)),maxRTT='2s',tolerance=0.3))))

@@ -5,12 +5,16 @@ cd "$(dirname "$0")"
 [[ $EUID == 0 && $PWD == /opt/pia-ss-lab/lab ]] || { echo 'Run as root from /opt/pia-ss-lab/lab'; exit 1; }
 for tool in python3 docker wg curl nsenter systemctl; do command -v "$tool" >/dev/null; done
 docker compose version
+python3 -c "import sys; assert sys.version_info >= (3,10)"
+[[ -z "${LAB_XRAY:-}" ]] || { echo "Use XRAY_SOURCE for installation"; exit 1; }
 if [[ ! -e runtime/active.json ]]; then
     existing=$(docker ps -aq --filter label=com.docker.compose.project=pia-ss-lab)
     [[ -z "$existing" ]] || { echo "Existing lab detected"; exit 1; }
 fi
 test -c /dev/net/tun
-test -x ./xray || { echo 'Provide a trusted standalone Xray binary as lab/xray'; exit 1; }
+[[ -e config.local.json ]] || install -m 600 config.example.json config.local.json
+python3 gateway.py plan
+python3 bootstrap.py
 if [[ ! -f .env ]]; then
     read -rp "PIA user: " user
     read -rsp "PIA password: " pass
@@ -20,7 +24,7 @@ if [[ ! -f .env ]]; then
     unset user pass
 fi
 chmod 600 .env
-python3 gateway.py validate
+python3 gateway.py apply
 install -m 644 pia-ss-lab.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now pia-ss-lab.timer

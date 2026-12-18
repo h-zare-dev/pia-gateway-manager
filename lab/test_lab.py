@@ -9,7 +9,8 @@ from layout import compose, export, slots
 
 class Lab(unittest.TestCase):
     def setUp(self):
-        self.items=slots()
+        from layout import load_config, EXAMPLE
+        self.items=slots(load_config(EXAMPLE))
         self.passwords={s.tag:'demo-'+s.tag for s in self.items}
 
     def test_ports(self):
