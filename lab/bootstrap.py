@@ -16,6 +16,12 @@ ARCH = {'x86_64':'64', 'aarch64':'arm64-v8a'}
 
 
 def download(url, path):
+    if url.startswith(API) and os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('GH_TOKEN'):
+        # Use the runner's read-only API quota for metadata only. Never send
+        # credentials to release storage or include them in curl arguments.
+        with path.open('wb') as output:
+            subprocess.run(['gh','api',url],stdout=output,check=True,timeout=60)
+        return
     subprocess.run(['curl','-q','-fsSL','--proto','=https','--proto-redir','=https',
                     '--max-time','180','--retry','2','-o',str(path),url],check=True)
 
