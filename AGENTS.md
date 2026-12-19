@@ -2,7 +2,7 @@
 
 ## Scope and trust boundary
 
-Use lab/ for v0.2.1. The root manager.py exports PIA helpers and also contains a separate legacy CLI. Never run that CLI, the root compose.yaml or pilot timer during lab work. Do not edit the checkout to fix an installation problem unless the operator explicitly asks for development work. Report the failing stage and sanitized evidence.
+Use lab/ for the v0.3.0 candidate. The root manager.py exports PIA helpers and also contains a separate legacy CLI. Never run that CLI, the root compose.yaml or pilot timer during lab work. Do not edit the checkout to fix an installation problem unless the operator explicitly asks for development work. Report the failing stage and sanitized evidence.
 
 The operator supplies the target host, SSH identity and deployment authorization separately. This repository grants no access. Check the SSH host key, hostname, address and approved Git revision. Do not copy SSH keys or use another host as a fallback. Never change PasarGuard, its Xray process or its published profile. A lab deployment ends before any panel import. Never reboot, restart Docker, flush firewall rules, change host routing or use global prune.
 
@@ -28,3 +28,15 @@ The operator supplies the target host, SSH identity and deployment authorization
 ## Development verification
 
 Use Python standard library only. Keep the legacy pilot intact. Run python3 -m unittest -v from lab/ and bash -n on every script. Use a disposable checkout for render/validate, never an installed runtime. Validate Compose and Xray syntax in CI. Include regression coverage for configuration changes, port allocation, retirement, recovery and secret handling.
+
+
+## Optimized fresh installs
+
+Use config.kernel.example.json for new deployments only. Preserve local settings
+and secrets on upgrade. Verify no published SS ports, no project docker-proxy,
+one labeled shared bridge, stable IPs, actual authenticated exits, peer isolation,
+fail-closed behavior and the persistent forwarding unit. An existing custom
+forwarding table or unmanaged shared bridge is a blocker for automatic rollout.
+Do not overwrite it. Do not change global Docker settings or PasarGuard memory
+policy. The new implementation has offline regression coverage; real kernel
+forwarding must be tested in a disposable host before production adoption.

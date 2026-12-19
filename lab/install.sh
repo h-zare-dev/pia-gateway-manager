@@ -12,7 +12,10 @@ if [[ ! -e runtime/active.json ]]; then
     [[ -z "$existing" ]] || { echo "Existing lab detected"; exit 1; }
 fi
 test -c /dev/net/tun
-[[ -e config.local.json ]] || install -m 600 config.example.json config.local.json
+[[ -e config.local.json ]] || install -m 600 config.kernel.example.json config.local.json
+if python3 -c "from layout import load_config; import sys; sys.exit(load_config().get('network',{}).get('mode')!='kernel')"; then
+    for tool in nft ip; do command -v "$tool" >/dev/null; done
+fi
 python3 gateway.py plan
 python3 bootstrap.py
 if [[ ! -f .env ]]; then
@@ -25,7 +28,9 @@ if [[ ! -f .env ]]; then
 fi
 chmod 600 .env
 python3 gateway.py apply
-install -m 644 pia-ss-lab.{service,timer} /etc/systemd/system/
+install -m 644 pia-ss-lab.{service,timer} pia-ss-lab-forward.service /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now pia-ss-lab-forward.service
 systemctl enable --now pia-ss-lab.timer
 echo 'Ready. No new tunnels automatically enrolled.'
+

@@ -1,6 +1,6 @@
-# PIA Gateway Manager · v0.2.1
+# PIA Gateway Manager · v0.3.0 candidate
 
-[Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Example settings](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
+[Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Optimized example](lab/config.kernel.example.json) · [Legacy published mode](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
 
 مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. نسخهٔ جدید در پوشهٔ **lab/** قرار دارد. سرویس‌های نسخهٔ اولیه در ریشهٔ مخزن مستقل مانده‌اند.
 
@@ -11,19 +11,17 @@
     VLESS client → PasarGuard / Xray → country pool or direct test port
                  → local Shadowsocks → Gluetun → kernel WireGuard → PIA
 
-برای هر تونل فقط یک کانتینر Gluetun اجرا می‌شود. در حالت پیش‌فرض ۱۵ کانتینر، پنج بالانسر و ۱۵ مسیر تست مستقیم داریم. پروکسی Shadowsocks روی 127.0.0.1 منتشر می‌شود. کنترل‌کننده برای بررسی مسیر واقعی، یک Xray موقت روی پورت‌های محلی جدا اجرا می‌کند.
+برای هر تونل یک Gluetun مستقل اجرا می‌شود. نصب تازه به‌صورت پیش‌فرض ده تونل (دو تونل برای هر کشور)، یک Bridge خصوصی مشترک و Kernel Forwarding دارد. پورت‌های Shadowsocks در Docker منتشر نمی‌شوند؛ Xray همچنان از آدرس loopback استفاده می‌کند. در نتیجه Docker Proxy برای این پروژه لازم نیست.
 
 | کشور | پورت بالانسر | تست مستقیم Guardian | Shadowsocks محلی |
 |---|---:|---|---|
-| ایتالیا IT | 2001 | 21001–21003 | 19011–19013 |
-| بلژیک BE | 2002 | 22001–22003 | 19041–19043 |
-| دانمارک DK | 2003 | 23001–23003 | 19001–19003 |
-| اتریش AT | 2004 | 24001–24003 | 19031–19033 |
-| سوئیس CH | 2005 | 25001–25003 | 19021–19023 |
+| ایتالیا IT | 2001 | 21001–21002 | 19011–19012 |
+| بلژیک BE | 2002 | 22001–22002 | 19041–19042 |
+| دانمارک DK | 2003 | 23001–23002 | 19001–19002 |
+| اتریش AT | 2004 | 24001–24002 | 19031–19032 |
+| سوئیس CH | 2005 | 25001–25002 | 19021–19022 |
 
-پورت‌های مستقیم برای کپی در Guardian پس از فعال‌سازی جداگانهٔ پروفایل احراز هویت‌شده
-
-    21001,21002,21003,22001,22002,22003,23001,23002,23003,24001,24002,24003,25001,25002,25003
+نگاشت بالا فقط نمونه نصب تازه است؛ فایل محلی موجود و شناسه‌های تونل‌ها را تغییر ندهید. نسخه به‌صورت خودکار نصب فعال را به معماری تازه مهاجرت نمی‌دهد. راهنمای [شبکه بهینه](lab/README.md#kernel-forwarding) را بخوانید.
 
 ## شروع کار
 
@@ -34,7 +32,7 @@
 ```bash
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
 cd /opt/pia-ss-lab/lab
-test -e config.local.json || install -m 600 config.example.json config.local.json
+test -e config.local.json || install -m 600 config.kernel.example.json config.local.json
 python3 gateway.py countries
 python3 gateway.py plan
 bash install.sh
@@ -81,3 +79,4 @@ for script in *.sh; do bash -n "$script"; done
 ```
 
 CI also checks generated Compose and standalone Xray configurations. Review [AGENTS.md](AGENTS.md) before deploying. The original root-level compose.yaml and manager.py remain the legacy pilot.
+

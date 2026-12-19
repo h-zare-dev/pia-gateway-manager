@@ -1,5 +1,6 @@
 """Validated local settings and deterministic Xray and Compose generation."""
 import re
+import ipaddress
 import json
 from pathlib import Path
 from dataclasses import dataclass
@@ -56,7 +57,7 @@ def fields(obj, required):
 def slots(spec=None):
     if spec is None:
         spec = load_config()
-    fields(spec,'countries wireguard healthcheck shadowsocks')
+    fields({k:v for k,v in spec.items() if k!='network'},'countries wireguard healthcheck shadowsocks')
     wg, health = spec['wireguard'], spec['healthcheck']
     fields(wg,'mtu keepalive')
     fields(health,'interval failure_threshold cooldown')
@@ -72,7 +73,7 @@ def slots(spec=None):
     if not isinstance(spec['countries'],list):
         raise ValueError('countries must be a list')
     for row in spec['countries']:
-        fields(row,'country enabled replicas balancer_port test_port_start shadowsocks_port_start probe_port_start')
+        fields({k:v for k,v in row.items() if k!='slots'},'country enabled replicas balancer_port test_port_start shadowsocks_port_start probe_port_start')
         code = row['country']
         if not isinstance(code,str) or not re.fullmatch('[A-Za-z]{2}',code):
             raise ValueError('expected two ASCII letters')
@@ -81,24 +82,57 @@ def slots(spec=None):
             raise ValueError('duplicate country or invalid enabled flag')
         countries.add(cc)
         count = number(row['replicas'],1,99,'replicas')
+        indices = row.get('slots',list(range(1,count+1)))
+        if not isinstance(indices,list) or len(indices)!=count or any(
+                type(n) is not int or not 1<=n<=99 for n in indices) or len(set(indices))!=count:
+            raise ValueError('slots must list unique indices matching replicas')
         bal = number(row['balancer_port'],1,65535,'balancer_port')
-        ss, test, probe = [number(row[k],1,65536-count,k) for k in
+        ss, test, probe = [number(row[k],1,65536-max(indices),k) for k in
                            ('shadowsocks_port_start','test_port_start','probe_port_start')]
         if not row['enabled']:
             continue
-        for i in range(count):
-            s = Slot(cc,i+1,ss+i,test+i,bal,probe+i)
-            for port in [s.ss,s.probe,s.test]+([bal] if i==0 else []):
+        for position,n in enumerate(sorted(indices)):
+            i=n-1
+            s = Slot(cc,n,ss+i,test+i,bal,probe+i)
+            for port in [s.ss,s.probe,s.test]+([bal] if position==0 else []):
                 if port in used:
                     raise ValueError(f'duplicate port {port}')
                 used.add(port)
             result.append(s)
     if not result:
         raise ValueError('keep at least one enabled country')
+    network_settings(spec,result)
     return result
 
 
-def compose(items, mtu=1280, keepalive=25, cipher=METHOD):
+def network_settings(spec,items):
+    """Old configs remain published. Kernel mode requires explicit stable addresses."""
+    net=spec.get('network',{'mode':'published'})
+    if net=={'mode':'published'}:
+        return net
+    fields(net,'mode subnet gateway addresses')
+    if net['mode']!='kernel':
+        raise ValueError('unknown network mode')
+    if not isinstance(net['subnet'],str) or not isinstance(net['gateway'],str):
+        raise ValueError('subnet and gateway must be IPv4 strings')
+    subnet=ipaddress.IPv4Network(net['subnet'],strict=True)
+    gateway=ipaddress.IPv4Address(net['gateway'])
+    if not any(subnet.subnet_of(ipaddress.IPv4Network(r)) for r in ('192.168.0.0/16','10.0.0.0/8','172.16.0.0/12')):
+        raise ValueError('kernel subnet must be RFC1918')
+    def usable(ip):
+        return ip in subnet and ip not in (subnet.network_address,subnet.broadcast_address)
+    addresses=net['addresses']
+    if not usable(gateway) or not isinstance(addresses,dict) or set(addresses)!={s.tag for s in items}:
+        raise ValueError('kernel network requires one address per enabled slot')
+    if any(not isinstance(ip,str) for ip in addresses.values()):
+        raise ValueError('slot addresses must be IPv4 strings')
+    ips=[ipaddress.IPv4Address(ip) for ip in addresses.values()]
+    if any(not usable(ip) or ip==gateway for ip in ips) or len(set(ips))!=len(ips):
+        raise ValueError('invalid or duplicate slot address')
+    return net
+
+
+def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None):
     if not 1280 <= mtu <= 1420:
         raise ValueError('unsupported MTU')
     services = {}
@@ -115,6 +149,12 @@ def compose(items, mtu=1280, keepalive=25, cipher=METHOD):
                 WIREGUARD_ALLOWED_IPS='0.0.0.0/0',FIREWALL='on',
                 FIREWALL_INPUT_PORTS='8388',HTTPPROXY='off',SHADOWSOCKS='on',
                 SHADOWSOCKS_CIPHER=cipher,SHADOWSOCKS_LISTENING_ADDRESS=':8388'))
+    if network and network['mode']=='kernel':
+        for s in items:
+            services[s.tag].pop('ports')
+            services[s.tag]['networks']={'shared':{'ipv4_address':network['addresses'][s.tag]}}
+        return dict(name=PROJECT,services=services,
+                    networks={'shared':{'external':True,'name':PROJECT+'_shared'}})
     return dict(name=PROJECT,services=services,networks={s.tag:{} for s in items})
 
 
@@ -161,3 +201,4 @@ def export(items, passwords, mode='test', cipher=METHOD):
         route['rules'].insert(0,dict(type='field',inboundTag=['VLESS_TCP_NOTLS_WIRE'],
             network='udp',localPort=','.join(map(str,ports)),outboundTag='BLOCK'))
     return cfg
+

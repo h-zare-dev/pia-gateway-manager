@@ -15,7 +15,8 @@ import subprocess as sp
 import sys
 import time
 
-from layout import ROOT, PROJECT, slots, compose, export
+from layout import ROOT, PROJECT, slots, compose, export, network_settings
+import kernel_forward
 sys.path.insert(0,str(ROOT.parent))
 import manager as pia
 
@@ -43,7 +44,8 @@ def env(s):
 
 
 def model(items):
-    return compose(items,**SETTINGS['wireguard'],cipher=SETTINGS['shadowsocks']['cipher'])
+    return compose(items,**SETTINGS['wireguard'],cipher=SETTINGS['shadowsocks']['cipher'],
+                   network=network_settings(SETTINGS,items))
 
 
 def render(items,folder=None):
@@ -158,10 +160,14 @@ def register(s):
 
 
 def ready(s):
-    for _ in range(5):
+    # A successful request alone does not mean Docker has finished startup.
+    deadline=time.monotonic()+60
+    while time.monotonic()<deadline:
         time.sleep(4)
-        if probe(s) is not None:
-            return True
+        cid=dc('ps','-q',s.tag)
+        if cid and run(['docker','inspect','-f','{{.State.Health.Status}}',cid]).decode().strip()=='healthy':
+            if probe(s) is not None:
+                return True
     return False
 
 
@@ -251,6 +257,22 @@ def reconcile(tags, action, confirm):
     old = json.loads(previous.read_text()) if previous.exists() else {'services':{}}
     if set(tags)-old['services'].keys():
         raise RuntimeError('Missing prior Compose state. Restore runtime backup.')
+    prior=load_config(D/'applied.json') if (D/'applied.json').exists() else None
+    net=network_settings(SETTINGS,ALL)
+    previous_net=network_settings(prior,slots(prior)) if prior else {'mode':'published'}
+    if tags:
+        if prior is None and net['mode']=='kernel':
+            raise RuntimeError('active deployment lacks applied state')
+        if net['mode']!=previous_net['mode']:
+            raise RuntimeError('live network mode migration requires a separately reviewed rollout')
+        if net['mode']=='kernel':
+            if any(net[k]!=previous_net[k] for k in ('subnet','gateway')):
+                raise RuntimeError('live subnet changes require a separate migration')
+            old_slots={s.tag:s for s in slots(prior)}
+            for s in ALL:
+                if s.tag in tags and (s.ss!=old_slots[s.tag].ss or
+                   net['addresses'][s.tag]!=previous_net['addresses'][s.tag]):
+                    raise RuntimeError('retain active kernel slot IP and SS port')
     new = model(ALL)
     removed, changed, added = changes(old,new,tags)
     print('Retire:',removed,'Recreate:',changed,'Pending enrollment:',added)
@@ -277,16 +299,25 @@ def reconcile(tags, action, confirm):
         # Keep the previous manifest for rollback during rolling updates.
         attempted=[]
         try:
+            if net['mode']=='kernel':
+                kernel_forward.ensure(SETTINGS,ALL,create=True)
             if changed:
                 with checker(tmp) as child:
                     for tag in changed:
                         if child.poll() is not None:
                             raise RuntimeError('candidate probe exited')
+                        if net['mode']=='kernel':
+                            slot=next(s for s in ALL if s.tag==tag)
+                            peers=[s for s in ALL if s.cc==slot.cc and s.tag!=tag and s.tag in tags]
+                            if not peers or not any(probe(s) is not None for s in peers):
+                                raise RuntimeError('no verified healthy peer: '+tag)
                         attempted.append(tag)
                         dc('up','-d','--no-deps','--force-recreate',tag,folder=tmp)
                         if not ready(next(s for s in ALL if s.tag==tag)):
                             raise RuntimeError('failed health check: '+tag)
         except Exception:
+            if net['mode']=='kernel' and prior and previous_net['mode']=='kernel':
+                kernel_forward.ensure(prior,slots(prior))
             for tag in reversed(attempted):
                 dc('up','-d','--no-deps','--force-recreate',tag)
             raise
@@ -305,7 +336,7 @@ def reconcile(tags, action, confirm):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['render','validate','start','status','refresh',
-                    'check','report','remove','plan','apply','countries'])
+                    'check','report','remove','plan','apply','countries','forward'])
     parser.add_argument('tags',nargs='*')
     parser.add_argument('--confirm-changes',action='store_true')
     args=parser.parse_args()
@@ -336,6 +367,10 @@ def execute(args,parser):
     if action=='remove':
         if (D/'compose.json').exists():
             dc('down')
+        if applied.exists():
+            old_cfg=load_config(applied)
+            if network_settings(old_cfg,slots(old_cfg))['mode']=='kernel':
+                kernel_forward.remove()
         save(active,[])
         return 0
     if action=='report':
@@ -357,6 +392,11 @@ def execute(args,parser):
     if not applied.exists():
         raise RuntimeError('Run apply before managing slots')
     configure(load_config(applied))
+    if action=='forward':
+        kernel_forward.ensure(SETTINGS,ALL)
+        return 0
+    if network_settings(SETTINGS,ALL)['mode']=='kernel':
+        kernel_forward.ensure(SETTINGS,ALL)
     known={s.tag:s for s in ALL}
     if set(tags+args.tags)-known.keys():
         parser.error('unknown or removed slot')
@@ -410,3 +450,4 @@ if __name__=='__main__':
     except (OSError,ValueError,RuntimeError,KeyError,sp.TimeoutExpired) as exc:
         print('Lab stopped:',type(exc).__name__,str(exc) if isinstance(exc,(RuntimeError,ValueError)) else '')
         sys.exit(1)
+

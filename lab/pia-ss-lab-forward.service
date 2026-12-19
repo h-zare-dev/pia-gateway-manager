@@ -1,0 +1,13 @@
+[Unit]
+Description=PIA lab private kernel forwarding
+After=docker.service
+Requires=docker.service
+Before=pia-ss-lab.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/pia-ss-lab/lab
+ExecStart=/usr/bin/python3 gateway.py forward
+RemainAfterExit=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target
