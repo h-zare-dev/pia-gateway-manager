@@ -1,8 +1,8 @@
-# Installation and operations · 0.2.1
+# Installation and operations · 0.3.0 candidate
 
 [Persian overview](../README.md) · [Agent checklist](../AGENTS.md) · [Configuration](config.example.json)
 
-The lab runs one Gluetun container per slot. Each has a separate bridge, WireGuard registration and local Shadowsocks password. Only the lab timer and optional test process run outside those containers. All instructions assume root, Linux and the lab/ working directory.
+The lab runs one Gluetun container per slot. Each has an independent WireGuard registration and local Shadowsocks password. New installations use a shared bridge and unpublished Shadowsocks ports. Only the lab timer and optional test process run outside those containers. All instructions assume root, Linux and the lab/ working directory.
 
 ## Preflight
 
@@ -23,7 +23,7 @@ vmstat 1 6
 test -c /dev/net/tun
 ```
 
-Record the existing node, its health, panel connectivity and listeners. Check that the project name pia-ss-lab, systemd unit names and /opt/pia-ss-lab are free for a new installation. Each slot needs a free Docker bridge subnet. Check subnet overlap with private routes. Never replace existing resources. Docker creates normal bridge and firewall rules. A shared host has shared CPU and network limits.
+Record the existing node, its health, panel connectivity and listeners. Check that the project name pia-ss-lab, systemd unit names and /opt/pia-ss-lab are free for a new installation. Kernel mode needs one unused private subnet; legacy published mode needs a bridge per slot. Check subnet overlap with private routes. Never replace existing resources. Docker creates normal bridge and firewall rules. A shared host has shared CPU and network limits.
 
 ## Install
 
@@ -33,7 +33,7 @@ Use a fresh directory. For a PR checkout, select the reviewed branch or commit e
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
 cd /opt/pia-ss-lab/lab
 python3 -m unittest -v
-test -e config.local.json || install -m 600 config.example.json config.local.json
+test -e config.local.json || install -m 600 config.kernel.example.json config.local.json
 python3 gateway.py countries
 python3 gateway.py plan
 bash install.sh
@@ -104,7 +104,7 @@ python3 gateway.py status
 
 - plan is read-only for Docker. It compares with the last applied manifest and queries eligible PIA endpoints. More endpoints do not guarantee distinct exit IPs.
 - apply validates candidate files before activation. It preserves passwords and registrations. A changed balancer or test port only changes generated profiles. New replicas remain pending until stage. Rebuild the panel profile after applying.
-- Reducing replicas retires the highest numbered slots. Disabling a country retires that country's enrolled slots. Removed slot secrets remain on disk. A changed SS port or global cipher, MTU or keepalive requires recreation. Review the printed lists and run **python3 gateway.py apply --confirm-changes** only if these interruptions are authorized. Coordinate any SS port or cipher changes with the panel separately. Changing all slots may interrupt every country.
+- Reducing replicas retires the highest numbered slots unless explicit slot indices are provided. Disabling a country retires that country's enrolled slots. Removed slot secrets remain on disk. A changed SS port or global cipher, MTU or keepalive requires recreation. Review the printed lists and run **python3 gateway.py apply --confirm-changes** only if these interruptions are authorized. Coordinate any SS port or cipher changes with the panel separately. Changing all slots may interrupt every country.
 - The manager serializes writes. It attempts rollback on failed recreation. This is not a transaction across Docker and PIA. Check status and inspect the manifest after an interrupted apply. A direct swap of occupied SS ports is rejected. Use a free intermediate range.
 - The timer uses runtime/applied.json, not unfinished edits. The default 60s interval is a minimum, not a deadline. Timeouts and recovery extend the cycle.
 
@@ -140,3 +140,53 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 - Check systemctl status pia-ss-lab.timer and journalctl -u pia-ss-lab.service -n 40. Redact network details before sharing. Missing endpoints, invalid credentials and occupied ports require correcting the specific cause. Never disable TLS verification.
 - Upgrade from 0.2.0: back up the old layout and runtime first. Translate any customized layout.json or LAB_MTU settings into config.local.json before installation. Stop only the lab timer and wait for its current job to finish. Review and update the checkout, rerun install.sh, review plan, then stage pending slots. If the installer stops on destructive changes, review and explicitly apply them before rerunning it. No changes to the root pilot are required.
 - To revert a configuration restore the prior local settings, plan, apply and stage. To remove the lab run bash uninstall.sh. Only lab units and the named Compose project are targeted. Local secrets, metrics and Xray remain on disk. Inspect any retired, unused project bridges separately. Do not prune Docker globally.
+
+
+## Kernel forwarding
+
+For a fresh deployment use [config.kernel.example.json](config.kernel.example.json).
+The installer selects it only when no local configuration exists. Existing
+configurations without a network field retain the original published mode.
+Never overwrite a production config with either example.
+
+- network.mode: kernel (or omit the network field for legacy published mode).
+- network.subnet and gateway: an unused RFC1918 IPv4 subnet and usable gateway.
+  Check all local and Docker routes before installing.
+- network.addresses: explicit unique private IP for every enabled slot, excluding
+  the gateway and network/broadcast addresses. Keep active slot addresses stable.
+- countries[].slots: optional explicit unique indices (1–99), matching replicas.
+  Port starts are index 1; this permits retaining nonconsecutive slots without
+  renaming them or rotating credentials.
+
+Kernel mode creates a labeled external bridge with ICC disabled and no Docker
+host port publications. A dedicated nftables table maps only local
+127.0.0.1 SS destinations to the assigned container IPs and applies scoped SNAT.
+The bridge-local route_localnet flag is enabled; the rules block spoofed loopback
+ingress on that bridge and new forwarded access to the private subnet.
+No Docker daemon or PasarGuard restart, host-wide sysctl, or global firewall
+flush is required. nftables and iproute2 are prerequisites.
+
+The persistent pia-ss-lab-forward.service restores rules on boot; the controller
+checks the managed bridge and forwarding state before probing/recovery. The
+bridge name is discovered from Docker, not hardcoded. Do not bind the reserved SS
+ports with unrelated applications even though there are no listening proxies.
+Use authenticated traffic probes rather than ss listeners to verify reachability.
+
+Existing deployments with custom production forwarding (including a
+pia_lab_forward table or an unmanaged shared bridge) require a separately
+reviewed migration. This release intentionally refuses to overwrite their
+network or rules and does not automate switching an active published deployment.
+Do not install over a locally modified production checkout. Back up the live
+implementation privately, compare it with this candidate, and use an isolated
+test host before any upgrade. No live production migration or reboot was
+performed to validate this repository implementation.
+
+For fresh kernel deployments, use plan/apply and stage normally. Retain active
+slot IPs, SS ports and subnet when changing desired settings. Changes requiring
+recreation check a healthy peer first; existing sessions on the recreated tunnel
+can still reset. Remove only project-owned resources using uninstall.sh.
+
+PasarGuard memory tuning is a separate operator concern: the observed trial used
+Xray-only GOMEMLIMIT=2304MiB with GOGC unset on an 11.4 GiB host. It is a soft
+Go memory target, not a Linux RSS cap, and is not suitable as a universal default.
+This project does not modify PasarGuard, Ansible, kernel buffers or GC settings.
