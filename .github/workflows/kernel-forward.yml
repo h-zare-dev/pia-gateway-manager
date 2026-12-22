@@ -14,6 +14,22 @@ jobs:
         working-directory: lab
         run: |
           python3 -m unittest -v
+          cp config.direct.example.json config.local.json
+          python3 gateway.py render
+          docker compose -f runtime/compose.json config -q
+          test ! -e runtime/probe.json
+          python3 bootstrap.py
+          ./xray run -test -c runtime/test.json
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shadowsocks-libev
+          python3 - <<'PY'
+          import gateway as g
+          from layout import load_config
+          g.configure(load_config())
+          with g.checker() as clients:
+              assert len(clients)==3 and clients.poll() is None
+          assert all(p.poll() is not None for p in clients)
+          PY
           cp config.kernel.example.json config.local.json
           python3 gateway.py render
           docker compose -f runtime/compose.json config -q

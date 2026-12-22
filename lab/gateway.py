@@ -17,6 +17,7 @@ import time
 
 from layout import ROOT, PROJECT, slots, compose, export, network_settings
 import kernel_forward
+import direct_check
 sys.path.insert(0,str(ROOT.parent))
 import manager as pia
 
@@ -43,9 +44,13 @@ def env(s):
     return D/(s.tag+'.env')
 
 
+def direct():
+    return SETTINGS.get('direct',False)
+
+
 def model(items):
     return compose(items,**SETTINGS['wireguard'],cipher=SETTINGS['shadowsocks']['cipher'],
-                   network=network_settings(SETTINGS,items))
+                   network=network_settings(SETTINGS,items),direct=direct())
 
 
 def render(items,folder=None):
@@ -56,20 +61,24 @@ def render(items,folder=None):
             write((folder/env(s).name),'SHADOWSOCKS_PASSWORD='+secrets.token_hex(24)+'\n')
         passwords[s.tag]=read((folder/env(s).name))['SHADOWSOCKS_PASSWORD']
     save(folder/'compose.json',model(items))
-    for mode in ('test','panel','probe'):
-        save(folder/(mode+'.json'),export(items,passwords,mode,SETTINGS['shadowsocks']['cipher']))
+    for mode in (('test','panel') if direct() else ('test','panel','probe')):
+        save(folder/(mode+'.json'),export(items,passwords,mode,SETTINGS['shadowsocks']['cipher'],direct=direct()))
     write(folder/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
         f'{s.cc},{s.balance},{s.test},{s.ss},{s.tag}\n' for s in items))
 
 
 def validate(folder=D):
     dc('config','-q',folder=folder)
-    for name in ('test','probe'):
+    for name in (('test',) if direct() else ('test','probe')):
         run([XRAY,'run','-test','-c',str(folder/(name+'.json'))])
 
 
 @contextlib.contextmanager
-def checker(folder=D):
+def checker(folder=D, selected=None):
+    if direct():
+        with direct_check.clients(selected or ALL,folder,SETTINGS['shadowsocks']['cipher'],read) as clients:
+            yield clients
+        return
     with sp.Popen([XRAY,'run','-c',str(folder/'probe.json')],stdout=sp.DEVNULL,
                   stderr=sp.DEVNULL) as child:
         try:
@@ -86,6 +95,8 @@ def checker(folder=D):
 
 
 def fetch(s,url):
+    if direct():
+        return direct_check.fetch(s,SETTINGS['network']['addresses'][s.tag],url)
     return run(['curl','-q','-fsS','--noproxy','','--socks5-hostname',
         '127.0.0.1:'+str(s.probe),'--connect-timeout','4','--max-time','7',
         '-w','\n%{http_code}',url],timeout=9).decode().rsplit('\n',1)
@@ -213,7 +224,8 @@ def cycle(selected,action,child):
             due.append(s)
         if ms is not None and time.time()-st.get('observed',0)>900:
             ip,cc=exit_info(s)
-            st.update(ip=ip,country=cc,observed=int(time.time()))
+            if ip and cc:
+                st.update(ip=ip,country=cc,observed=int(time.time()))
             if cc!=s.cc.upper():
                 print(s.tag,'verify exit country',cc)
         save(D/(s.tag+'.state'),st)
@@ -328,6 +340,8 @@ def reconcile(tags, action, confirm):
         for p in tmp.iterdir():
             if not p.is_symlink():
                 p.replace(D/p.name)
+        if direct():
+            (D/'probe.json').unlink(missing_ok=True)
         save(D/'applied.json',SETTINGS)
         (D/'pasarguard.json').unlink(missing_ok=True)
     print('Configuration applied. Enroll pending slots using stage.sh.')
@@ -417,7 +431,7 @@ def execute(args,parser):
         if tick.exists() and time.time()-tick.stat().st_mtime < SETTINGS['healthcheck']['interval']:
             return 0
         tick.touch()
-    with checker() as child:
+    with checker(selected=selected) as child:
         if action in ('check','status'):
             return cycle(selected,action,child)
         if not pia.probe():raise RuntimeError('direct probe failed')
@@ -450,4 +464,3 @@ if __name__=='__main__':
     except (OSError,ValueError,RuntimeError,KeyError,sp.TimeoutExpired) as exc:
         print('Lab stopped:',type(exc).__name__,str(exc) if isinstance(exc,(RuntimeError,ValueError)) else '')
         sys.exit(1)
-
