@@ -57,8 +57,12 @@ def fields(obj, required):
 def slots(spec=None):
     if spec is None:
         spec = load_config()
-    fields({k:v for k,v in spec.items() if k!='network'},'countries wireguard healthcheck shadowsocks')
+    fields({k:v for k,v in spec.items() if k not in ('network','direct')},'countries wireguard healthcheck shadowsocks')
     wg, health = spec['wireguard'], spec['healthcheck']
+    if type(spec.get('direct',False)) is not bool:
+        raise ValueError('direct must be a boolean')
+    if spec.get('direct') and spec.get('network',{}).get('mode')!='kernel':
+        raise ValueError('direct profile requires kernel forwarding')
     fields(wg,'mtu keepalive')
     fields(health,'interval failure_threshold cooldown')
     fields(spec['shadowsocks'],'cipher')
@@ -91,6 +95,8 @@ def slots(spec=None):
                            ('shadowsocks_port_start','test_port_start','probe_port_start')]
         if not row['enabled']:
             continue
+        if spec.get('direct') and count!=1:
+            raise ValueError('direct profile requires one slot per enabled country')
         for position,n in enumerate(sorted(indices)):
             i=n-1
             s = Slot(cc,n,ss+i,test+i,bal,probe+i)
@@ -132,7 +138,7 @@ def network_settings(spec,items):
     return net
 
 
-def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None):
+def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None, direct=False):
     if not 1280 <= mtu <= 1420:
         raise ValueError('unsupported MTU')
     services = {}
@@ -152,13 +158,17 @@ def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None):
     if network and network['mode']=='kernel':
         for s in items:
             services[s.tag].pop('ports')
+            if direct:
+                services[s.tag]['environment'].update(
+                    HTTPPROXY='on', HTTPPROXY_LISTENING_ADDRESS=':8888',
+                    FIREWALL_INPUT_PORTS='8388,8888')
             services[s.tag]['networks']={'shared':{'ipv4_address':network['addresses'][s.tag]}}
         return dict(name=PROJECT,services=services,
                     networks={'shared':{'external':True,'name':PROJECT+'_shared'}})
     return dict(name=PROJECT,services=services,networks={s.tag:{} for s in items})
 
 
-def export(items, passwords, mode='test', cipher=METHOD):
+def export(items, passwords, mode='test', cipher=METHOD, direct=False):
     """test = private loopback SOCKS, probe = individual only, panel = merge fragment."""
     if mode not in ('test','probe','panel') or not items:
         raise ValueError('invalid export')
@@ -184,7 +194,13 @@ def export(items, passwords, mode='test', cipher=METHOD):
         cfg['outbounds'].append(dict(tag=s.tag,protocol='shadowsocks',
                                      settings={'servers':[server]}))
         bind(s.probe if mode=='probe' else s.test,s.tag)
-    if mode!='probe':
+    if direct:
+        if len({s.cc for s in items})!=len(items):
+            raise ValueError('ambiguous direct route')
+        del route['balancers']
+        for s in items:
+            bind(s.balance,s.tag)
+    elif mode!='probe':
         for cc in dict.fromkeys(s.cc for s in items):
             group = [s for s in items if s.cc==cc]
             tag = 'balancer-pia-'+NAMES.get(cc,cc)
@@ -201,4 +217,3 @@ def export(items, passwords, mode='test', cipher=METHOD):
         route['rules'].insert(0,dict(type='field',inboundTag=['VLESS_TCP_NOTLS_WIRE'],
             network='udp',localPort=','.join(map(str,ports)),outboundTag='BLOCK'))
     return cfg
-

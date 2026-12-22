@@ -1,6 +1,6 @@
 # PIA Gateway Manager · v0.3.0 candidate
 
-[Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Optimized example](lab/config.kernel.example.json) · [Legacy published mode](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
+[Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Optimized example](lab/config.direct.example.json) · [Legacy published mode](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
 
 مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. نسخهٔ جدید در پوشهٔ **lab/** قرار دارد. سرویس‌های نسخهٔ اولیه در ریشهٔ مخزن مستقل مانده‌اند.
 
@@ -8,18 +8,18 @@
 
 ## مسیر ترافیک
 
-    VLESS client → PasarGuard / Xray → country pool or direct test port
+    VLESS client → PasarGuard / Xray → direct country or Guardian port
                  → local Shadowsocks → Gluetun → kernel WireGuard → PIA
 
-برای هر تونل یک Gluetun مستقل اجرا می‌شود. نصب تازه به‌صورت پیش‌فرض ده تونل (دو تونل برای هر کشور)، یک Bridge خصوصی مشترک و Kernel Forwarding دارد. پورت‌های Shadowsocks در Docker منتشر نمی‌شوند؛ Xray همچنان از آدرس loopback استفاده می‌کند. در نتیجه Docker Proxy برای این پروژه لازم نیست.
+نصب تازه به‌صورت پیش‌فرض سه تونل مستقل روی یک Bridge خصوصی مشترک می‌سازد. هر پورت مستقیماً به یک خروجی وصل است. پورت‌های کانتینر منتشر نمی‌شوند و nftables ترافیک محلی را به Shadowsocks می‌رساند. برای بررسی سلامت، HTTP خصوصی و Shadowsocks هر دو باید پاسخ بدهند. برای تست دوم ابزار `ss-local` از بستهٔ `shadowsocks-libev` لازم است. بررسی دوره‌ای Xray اجرا نمی‌کند.
 
-| کشور | پورت بالانسر | تست مستقیم Guardian | Shadowsocks محلی |
-|---|---:|---|---|
-| ایتالیا IT | 2001 | 21001–21002 | 19011–19012 |
-| بلژیک BE | 2002 | 22001–22002 | 19041–19042 |
-| دانمارک DK | 2003 | 23001–23002 | 19001–19002 |
-| اتریش AT | 2004 | 24001–24002 | 19031–19032 |
-| سوئیس CH | 2005 | 25001–25002 | 19021–19022 |
+| کشور | پورت مستقیم | تست Guardian | Shadowsocks محلی |
+|---|---:|---:|---:|
+| ایتالیا IT | 2001 | 21002 | 19012 |
+| اتریش AT | 2004 | 24001 | 19031 |
+| سوئیس CH | 2005 | 25002 | 19022 |
+
+برای حالت ده‌تونلی با بالانسر، [نمونهٔ قبلی](lab/config.kernel.example.json) همچنان در دسترس است.
 
 نگاشت بالا فقط نمونه نصب تازه است؛ فایل محلی موجود و شناسه‌های تونل‌ها را تغییر ندهید. نسخه به‌صورت خودکار نصب فعال را به معماری تازه مهاجرت نمی‌دهد. راهنمای [شبکه بهینه](lab/README.md#kernel-forwarding) را بخوانید.
 
@@ -32,7 +32,7 @@
 ```bash
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
 cd /opt/pia-ss-lab/lab
-test -e config.local.json || install -m 600 config.kernel.example.json config.local.json
+test -e config.local.json || install -m 600 config.direct.example.json config.local.json
 python3 gateway.py countries
 python3 gateway.py plan
 bash install.sh
@@ -40,7 +40,7 @@ bash stage.sh --first
 python3 gateway.py status
 ```
 
-۳. اولین تونل در تنظیمات پیش‌فرض دانمارک است. کشور خروجی، سلامت نود و منابع را بررسی کنید. اگر آزمون موفق بود، ادامه دهید.
+۳. اولین تونل در تنظیمات پیش‌فرض ایتالیا است. کشور خروجی، سلامت نود و منابع را بررسی کنید. اگر آزمون موفق بود، ادامه دهید.
 
 ```bash
 bash stage.sh
@@ -79,4 +79,3 @@ for script in *.sh; do bash -n "$script"; done
 ```
 
 CI also checks generated Compose and standalone Xray configurations. Review [AGENTS.md](AGENTS.md) before deploying. The original root-level compose.yaml and manager.py remain the legacy pilot.
-

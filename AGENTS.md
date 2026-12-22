@@ -32,7 +32,9 @@ Use Python standard library only. Keep the legacy pilot intact. Run python3 -m u
 
 ## Optimized fresh installs
 
-Use config.kernel.example.json for new deployments only. Preserve local settings
+Use config.direct.example.json for fresh three-slot installs. Verify ss-local is
+available and that both HTTP and authenticated Shadowsocks checks pass.
+The ten-slot pooled example remains opt-in via config.kernel.example.json. Preserve local settings
 and secrets on upgrade. Verify no published SS ports, no project docker-proxy,
 one labeled shared bridge, stable IPs, actual authenticated exits, peer isolation,
 fail-closed behavior and the persistent forwarding unit. An existing custom

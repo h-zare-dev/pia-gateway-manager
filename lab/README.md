@@ -4,6 +4,34 @@
 
 The lab runs one Gluetun container per slot. Each has an independent WireGuard registration and local Shadowsocks password. New installations use a shared bridge and unpublished Shadowsocks ports. Only the lab timer and optional test process run outside those containers. All instructions assume root, Linux and the lab/ working directory.
 
+## Three direct exits
+
+Fresh installs select `config.direct.example.json`. Set `direct: true` only with
+kernel networking and one slot per enabled country. The existing field
+`balancer_port` is the production port for compatibility. It and the Guardian
+test port both select the slot directly. No balancer or observatory is emitted.
+For a fresh ten-slot deployment explicitly copy `config.kernel.example.json`
+instead. Existing local configurations keep their behavior.
+
+Install the `ss-local` executable (shadowsocks-libev) before staging. Check that
+the package has not enabled any unrelated services. Each check starts one
+temporary loopback-only client per checked slot using an anonymous config file.
+Keep the probe ports free. The manager checks HTTPS through both the private
+HTTP proxy and the authenticated SS route. Reported latency covers both
+requests sequentially. Exit checks reject mismatched IPs or countries between
+paths. Xray is still used for offline syntax validation during apply.
+There is no second Xray during routine checks. An outage of a single slot
+interrupts that country until recovery. The existing peer guard blocks in-place
+recreation of a sole active slot during apply. Plan a separate maintenance
+window for such changes.
+
+Leave TCP tuning to the host operator. One deployment used 32 MiB maxima for
+rmem_max, wmem_max, tcp_rmem and tcp_wmem and a host tcp_notsent_lowat of
+131072 bytes. These runtime experiments are not installer defaults. Compare
+client queues, retransmission deltas, available memory and goodput under
+similar loads before adopting any of them. The installer does not set Go
+memory limits or modify Ansible.
+
 ## Preflight
 
 Requirements: Python 3.10+, Git, curl with CA certificates, Docker Engine with Compose v2, systemd, util-linux (nsenter), iproute2, wireguard-tools (wg), kernel WireGuard and /dev/net/tun. Use a disposable test host or an approved isolated path. The guarded stage script expects the existing PasarGuard container to be named node.
@@ -33,7 +61,7 @@ Use a fresh directory. For a PR checkout, select the reviewed branch or commit e
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
 cd /opt/pia-ss-lab/lab
 python3 -m unittest -v
-test -e config.local.json || install -m 600 config.kernel.example.json config.local.json
+test -e config.local.json || install -m 600 config.direct.example.json config.local.json
 python3 gateway.py countries
 python3 gateway.py plan
 bash install.sh
@@ -48,10 +76,10 @@ Enter credentials interactively without recording the terminal. Alternatively, p
 Check the first exit, kernel interface and host health before expanding. Substitute the correct service name for a custom layout.
 
 ```bash
-cid=$(docker ps -q --filter label=com.docker.compose.project=pia-ss-lab --filter label=com.docker.compose.service=pia-dk-01)
+cid=$(docker ps -q --filter label=com.docker.compose.project=pia-ss-lab --filter label=com.docker.compose.service=pia-it-02)
 pid=$(docker inspect -f '{{.State.Pid}}' "$cid")
 nsenter -t "$pid" -n ip -d link show type wireguard
-python3 gateway.py status pia-dk-01
+python3 gateway.py status pia-it-02
 bash stage.sh
 python3 gateway.py status
 systemctl list-timers --all pia-ss-lab.timer
@@ -110,18 +138,18 @@ python3 gateway.py status
 
 ## Profiles and Guardian
 
-runtime/ports.csv provides the mapping. runtime/probe.json is managed automatically. runtime/test.json is a standalone **loopback-only SOCKS test**. It is not a public VLESS profile. Only run it when every test and balancer port is free. Example in two terminals:
+runtime/ports.csv provides the mapping. Only older profiles use runtime/probe.json. runtime/test.json is a standalone **loopback-only SOCKS test**. It is not a public VLESS profile. Only run it when every test and balancer port is free. Example in two terminals:
 
 ```bash
 ./xray run -c runtime/test.json
 ```
 
 ```bash
-curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:23001 https://1.1.1.1/cdn-cgi/trace
-curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:2003 https://1.1.1.1/cdn-cgi/trace
+curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:21002 https://1.1.1.1/cdn-cgi/trace
+curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:2001 https://1.1.1.1/cdn-cgi/trace
 ```
 
-Allow time for observation before checking the balancer. Stop only the foreground test with Ctrl+C. Repeat for each slot and country. LeastLoad uses observed quality, not byte counts. BLOCK is the default and explicit fallback. Verify no direct egress in an isolated all-down test. Existing TCP sessions can break on failure.
+For pooled profiles allow time for observation before checking the balancer. Stop only the foreground test with Ctrl+C. Repeat for each slot and country. LeastLoad uses observed quality, not byte counts. BLOCK is the default and explicit fallback. Verify no direct egress in an isolated all-down test. Existing TCP sessions can break on failure.
 
 runtime/panel.json is a sensitive fragment. To generate a **dedicated** profile from a trusted encrypted VLESS inbound, run:
 
@@ -135,7 +163,7 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 ## Recovery, reporting and rollback
 
 - python3 gateway.py check is interval-gated. The manager tests HTTPS 204 over each real SS path, checks direct Internet before recovery, and attempts one due slot per cycle. It restarts that slot first, then tries registration and unused candidates. A single failed health check does not imply key expiry.
-- python3 gateway.py refresh pia-dk-01 forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
+- python3 gateway.py refresh pia-it-02 forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
 - python3 gateway.py report summarizes the rolling last 72 hours and lifetime recovery counts. Private hourly logs in runtime/metrics include CPU, memory, country observations, endpoint, latency, handshake age and estimated tunnel throughput. Availability is sample-based. Gaps are not uptime. No customer load means no capacity benchmark.
 - Check systemctl status pia-ss-lab.timer and journalctl -u pia-ss-lab.service -n 40. Redact network details before sharing. Missing endpoints, invalid credentials and occupied ports require correcting the specific cause. Never disable TLS verification.
 - Upgrade from 0.2.0: back up the old layout and runtime first. Translate any customized layout.json or LAB_MTU settings into config.local.json before installation. Stop only the lab timer and wait for its current job to finish. Review and update the checkout, rerun install.sh, review plan, then stage pending slots. If the installer stops on destructive changes, review and explicitly apply them before rerunning it. No changes to the root pilot are required.
@@ -144,7 +172,7 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 
 ## Kernel forwarding
 
-For a fresh deployment use [config.kernel.example.json](config.kernel.example.json).
+For a fresh deployment use [config.direct.example.json](config.direct.example.json).
 The installer selects it only when no local configuration exists. Existing
 configurations without a network field retain the original published mode.
 Never overwrite a production config with either example.
