@@ -57,12 +57,19 @@ def fields(obj, required):
 def slots(spec=None):
     if spec is None:
         spec = load_config()
-    fields({k:v for k,v in spec.items() if k not in ('network','direct')},'countries wireguard healthcheck shadowsocks')
+    fields({k:v for k,v in spec.items() if k not in ('network','direct','routing','quality','interface_names')},'countries wireguard healthcheck shadowsocks')
     wg, health = spec['wireguard'], spec['healthcheck']
     if type(spec.get('direct',False)) is not bool:
         raise ValueError('direct must be a boolean')
     if spec.get('direct') and spec.get('network',{}).get('mode')!='kernel':
         raise ValueError('direct profile requires kernel forwarding')
+    routing_settings(spec)
+    from quality import settings as quality_settings
+    quality_settings(spec)
+    if type(spec.get('interface_names', False)) is not bool:
+        raise ValueError('interface_names must be boolean')
+    if spec.get('interface_names') and spec.get('network', {}).get('mode') != 'kernel':
+        raise ValueError('interface_names requires managed kernel bridge')
     fields(wg,'mtu keepalive')
     fields(health,'interval failure_threshold cooldown')
     fields(spec['shadowsocks'],'cipher')
@@ -95,7 +102,7 @@ def slots(spec=None):
                            ('shadowsocks_port_start','test_port_start','probe_port_start')]
         if not row['enabled']:
             continue
-        if spec.get('direct') and count!=1:
+        if routing_settings(spec)=='direct' and count!=1:
             raise ValueError('direct profile requires one slot per enabled country')
         for position,n in enumerate(sorted(indices)):
             i=n-1
@@ -168,13 +175,29 @@ def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None, direct=F
     return dict(name=PROJECT,services=services,networks={s.tag:{} for s in items})
 
 
-def export(items, passwords, mode='test', cipher=METHOD, direct=False):
+def routing_settings(spec):
+    routing = spec.get('routing')
+    if routing is None:
+        return 'direct' if spec.get('direct') else 'leastLoad'
+    if (not isinstance(routing,dict) or 'strategy' not in routing or
+            set(routing)-{'strategy','include_test_ports'} or
+            type(routing.get('include_test_ports',True)) is not bool):
+        raise ValueError('invalid routing settings')
+    if routing['strategy'] not in ('direct', 'roundRobin', 'leastLoad'):
+        raise ValueError('unknown routing strategy')
+    return routing['strategy']
+
+
+def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=None, panel_tests=True):
     """test = private loopback SOCKS, probe = individual only, panel = merge fragment."""
     if mode not in ('test','probe','panel') or not items:
         raise ValueError('invalid export')
     cfg = dict(log={'loglevel':'warning'},inbounds=[],
                outbounds=[dict(tag='BLOCK',protocol='blackhole')],
                routing={'rules':[], 'balancers':[]})
+    strategy = strategy or ('direct' if direct else 'leastLoad')
+    if strategy not in ('direct', 'leastLoad', 'roundRobin'):
+        raise ValueError('unknown routing strategy')
     route = cfg['routing']
 
     def bind(port, target, balanced=False):
@@ -193,8 +216,9 @@ def export(items, passwords, mode='test', cipher=METHOD, direct=False):
         server = dict(address='127.0.0.1',port=s.ss,method=cipher,password=passwords[s.tag])
         cfg['outbounds'].append(dict(tag=s.tag,protocol='shadowsocks',
                                      settings={'servers':[server]}))
-        bind(s.probe if mode=='probe' else s.test,s.tag)
-    if direct:
+        if mode!='panel' or panel_tests:
+            bind(s.probe if mode=='probe' else s.test,s.tag)
+    if strategy=='direct':
         if len({s.cc for s in items})!=len(items):
             raise ValueError('ambiguous direct route')
         del route['balancers']
@@ -205,15 +229,20 @@ def export(items, passwords, mode='test', cipher=METHOD, direct=False):
             group = [s for s in items if s.cc==cc]
             tag = 'balancer-pia-'+NAMES.get(cc,cc)
             route['balancers'].append(dict(tag=tag,selector=[s.tag for s in group],
-                fallbackTag='BLOCK',strategy=dict(type='leastLoad',
-                    settings=dict(expected=min(2,len(group)),maxRTT='2s',tolerance=0.3))))
+                fallbackTag='BLOCK',strategy=(dict(type='roundRobin') if strategy=='roundRobin'
+                    else dict(type='leastLoad',settings=dict(expected=min(2,len(group)),maxRTT='2s',tolerance=0.3)))))
             bind(group[0].balance,tag,True)
-        cfg['burstObservatory']=dict(subjectSelector=[s.tag for s in items],
-            pingConfig=dict(destination='https://www.gstatic.com/generate_204',
-                            interval='1m',sampling=4,timeout='5s',httpMethod='GET'))
+        if strategy=='roundRobin':
+            cfg['observatory']=dict(subjectSelector=[s.tag for s in items],
+                probeUrl='https://www.gstatic.com/generate_204',probeInterval='10s',
+                enableConcurrency=True)
+        else:
+            cfg['burstObservatory']=dict(subjectSelector=[s.tag for s in items],
+                pingConfig=dict(destination='https://www.gstatic.com/generate_204',
+                                interval='1m',sampling=4,timeout='5s',httpMethod='GET'))
     if mode=='panel':
         del cfg['inbounds'],cfg['log']
-        ports=sorted({p for s in items for p in (s.test,s.balance)})
+        ports=sorted({s.balance for s in items} | ({s.test for s in items} if panel_tests else set()))
         route['rules'].insert(0,dict(type='field',inboundTag=['VLESS_TCP_NOTLS_WIRE'],
             network='udp',localPort=','.join(map(str,ports)),outboundTag='BLOCK'))
     return cfg

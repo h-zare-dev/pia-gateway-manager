@@ -66,11 +66,17 @@ def record(folder,items,latency,state,read,env):
         h=command(*prefix,'latest-handshakes').split()
         if len(h)==2 and int(h[1]):item['handshake_age']=now-int(h[1])
         if len(x)==3:
-            total=sum(map(int,x[1:]))
-            counters[cid]=[now,total]
-            if cid in old:
-                t,b=old[cid]
-                if now>t and total>=b:item['mbps']=round(8*(total-b)/(now-t)/1e6,3)
+            rx,tx=map(int,x[1:])
+            counters[cid]=[now,rx,tx,info[0],info[1]]
+            if cid in old and len(old[cid])==5:
+                t,a,b,pid,restarts=old[cid]
+                if now>t and rx>=a and tx>=b and [pid,restarts]==info:
+                    item['rx_mbps']=round(8*(rx-a)/(now-t)/1e6,3)
+                    item['tx_mbps']=round(8*(tx-b)/(now-t)/1e6,3)
+                    item['mbps']=round(item['rx_mbps']+item['tx_mbps'],3)
+        if 'quality' in st:
+            item['quality']={k:v for k,v in st['quality'].items() if k in
+                ('last_test','results','last_reason','last_result','last_attempt')}
     tmp=d/'previous.tmp'
     tmp.write_text(json.dumps(counters))
     tmp.replace(prev)
@@ -89,13 +95,21 @@ def report(folder):
             for metric in ('cpu','ram_mib','available_mib'):
                 if r[metric] is not None:samples[metric].append(r[metric])
             countries={}
+            country_rates={}
             for tag,item in r['tunnels'].items():
                 cc=tag.split('-')[1]
                 countries[cc]=countries.get(cc,False) or item['ok']
                 samples[tag].append(100*item['ok'])
                 if 'mbps' in item:samples[tag+' Mbps'].append(item['mbps'])
+                for key in ('rx_mbps','tx_mbps'):
+                    if key in item:
+                        samples[tag+' '+key].append(item[key])
+                        country_rates.setdefault((cc,key),[]).append(item[key])
                 last[tag]=item['recoveries']
             for cc,ok in countries.items():samples[cc].append(100*ok)
+            for (cc,key),values in country_rates.items():
+                if len(values)==sum(tag.split('-')[1]==cc for tag in r['tunnels']):
+                    samples[cc+' '+key].append(sum(values))
     for name,v in sorted(samples.items()):
         print(name,'samples',len(v),'avg',round(statistics.mean(v),2),
               'p95',sorted(v)[math.ceil(.95*len(v))-1],'peak',max(v))

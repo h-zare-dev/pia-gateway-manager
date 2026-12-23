@@ -16,7 +16,11 @@ def build(template, fragment, items):
     security=inbound.get('streamSettings',{}).get('security','none')
     if security not in ('tls','reality') and inbound['settings'].get('decryption','none') in ('','none',None):
         raise ValueError('Encrypted VLESS, TLS or REALITY required')
-    ports=sorted({p for s in items for p in (s.test,s.balance)})
+    permitted={p for s in items for p in (s.test,s.balance)}
+    ports=sorted({int(r['localPort']) for r in fragment['routing']['rules']
+                  if r.get('network')=='tcp' and 'localPort' in r})
+    if not {s.balance for s in items}<=set(ports)<=permitted:
+        raise ValueError('invalid or missing panel route ports')
     inbound['port']=','.join(map(str,ports))
     if {s.tag for s in items}!={o['tag'] for o in fragment['outbounds'] if o['tag']!='BLOCK'}:
         raise ValueError('Render the current layout first')
