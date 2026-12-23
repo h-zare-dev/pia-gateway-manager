@@ -46,7 +46,8 @@ slots without a permanent auxiliary Xray, keep managed kernel networking and
 {
   "routing": {
     "strategy": "roundRobin",
-    "include_test_ports": false
+    "include_test_ports": false,
+    "shadowsocks_format": "legacy"
   },
   "quality": {
     "enabled": true,
@@ -70,7 +71,14 @@ slots without a permanent auxiliary Xray, keep managed kernel networking and
 }
 ```
 
-All new options are opt-in. Existing profiles render as before when they are
+All new options are opt-in. Shadowsocks format is selected independently:
+legacy emits settings.servers (compatible with the existing deployment and
+Xray 26.11.9); flat emits address, port, method and password directly under
+settings (required by Xray 26.12.22). Use the actual target node version, and
+validate the generated profile with a matching standalone executable. Existing
+private Xray executables are preserved. Fresh installs default to the reviewed
+matching release instead of an unbounded latest release; XRAY_RELEASE or
+XRAY_SOURCE remains available as an explicit override. Existing profiles render as before when they are
 absent. `routing.strategy` supports direct, roundRobin and leastLoad. The direct
 flag still controls the lightweight authenticated health probes and private
 HTTP proxy. RoundRobin exports one independent country pool, a 10-second
@@ -184,7 +192,7 @@ bash stage.sh --first
 python3 gateway.py status
 ```
 
-The installer validates the desired settings and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the latest stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
+The installer validates the desired settings and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the explicitly selected or schema-compatible pinned stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
 
 Enter credentials interactively without recording the terminal. Alternatively, provision lab/.env with mode 0600, literal PIA_USER and PIA_PASS lines, no shell quoting. Do not copy the pilot credentials or keys. Treat Docker access as privileged. The installer enables pia-ss-lab.timer. It does not enroll any new slots. Stage checks the existing node identity and samples CPU and RAM around each slot. The first slot is DK if enabled, otherwise the first configured country.
 

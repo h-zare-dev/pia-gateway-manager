@@ -180,15 +180,17 @@ def routing_settings(spec):
     if routing is None:
         return 'direct' if spec.get('direct') else 'leastLoad'
     if (not isinstance(routing,dict) or 'strategy' not in routing or
-            set(routing)-{'strategy','include_test_ports'} or
+            set(routing)-{'strategy','include_test_ports','shadowsocks_format'} or
             type(routing.get('include_test_ports',True)) is not bool):
         raise ValueError('invalid routing settings')
+    if routing.get('shadowsocks_format','legacy') not in ('legacy','flat'):
+        raise ValueError('unknown Shadowsocks outbound format')
     if routing['strategy'] not in ('direct', 'roundRobin', 'leastLoad'):
         raise ValueError('unknown routing strategy')
     return routing['strategy']
 
 
-def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=None, panel_tests=True):
+def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=None, panel_tests=True, ss_format='legacy'):
     """test = private loopback SOCKS, probe = individual only, panel = merge fragment."""
     if mode not in ('test','probe','panel') or not items:
         raise ValueError('invalid export')
@@ -198,6 +200,8 @@ def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=
     strategy = strategy or ('direct' if direct else 'leastLoad')
     if strategy not in ('direct', 'leastLoad', 'roundRobin'):
         raise ValueError('unknown routing strategy')
+    if ss_format not in ('legacy','flat'):
+        raise ValueError('unknown Shadowsocks outbound format')
     route = cfg['routing']
 
     def bind(port, target, balanced=False):
@@ -215,7 +219,7 @@ def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=
     for s in items:
         server = dict(address='127.0.0.1',port=s.ss,method=cipher,password=passwords[s.tag])
         cfg['outbounds'].append(dict(tag=s.tag,protocol='shadowsocks',
-                                     settings={'servers':[server]}))
+                                     settings={'servers':[server]} if ss_format=='legacy' else server))
         if mode!='panel' or panel_tests:
             bind(s.probe if mode=='probe' else s.test,s.tag)
     if strategy=='direct':

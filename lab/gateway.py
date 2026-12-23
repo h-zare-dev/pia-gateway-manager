@@ -74,7 +74,8 @@ def render(items,folder=None):
     for mode in (('test','panel') if direct() else ('test','panel','probe')):
         save(folder/(mode+'.json'),export(items,passwords,mode,
             SETTINGS['shadowsocks']['cipher'],direct=direct(),strategy=routing_settings(SETTINGS),
-            panel_tests=SETTINGS.get('routing',{}).get('include_test_ports',True)))
+            panel_tests=(SETTINGS.get('routing') or {}).get('include_test_ports',True),
+            ss_format=(SETTINGS.get('routing') or {}).get('shadowsocks_format','legacy')))
     write(folder/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
         f'{s.cc},{s.balance},{s.test},{s.ss},{s.tag}\n' for s in items))
 

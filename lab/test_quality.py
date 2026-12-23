@@ -52,6 +52,19 @@ class Pooled(unittest.TestCase):
                 streamSettings=dict(security='tls'),settings=dict(clients=[]))]},pane,g.ALL)
             self.assertEqual(profile['inbounds'][0]['port'],'8000')
 
+    def test_explicit_flat_shadowsocks_schema(self):
+        self.cfg['routing']['shadowsocks_format']='flat'
+        g.configure(self.cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            g.render(g.ALL,d)
+            for name in ('panel','test'):
+                profile=json.loads((d/(name+'.json')).read_text())
+                ss=profile['outbounds'][1]['settings']
+                self.assertEqual(ss['address'],'127.0.0.1')
+                self.assertEqual(ss['port'],g.ALL[0].ss)
+                self.assertNotIn('servers',ss)
+
     def test_backwards_and_invalid(self):
         invalid=copy.deepcopy(self.cfg)
         invalid.pop('routing')

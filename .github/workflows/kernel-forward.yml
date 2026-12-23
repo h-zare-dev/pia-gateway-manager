@@ -58,6 +58,24 @@ jobs:
           docker compose -f runtime/compose.json config -q
           test ! -e runtime/probe.json
           ./xray run -test -c runtime/test.json
+      - name: Validate explicit flat Shadowsocks schema on new Xray
+        working-directory: lab
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf runtime
+          rm -f xray
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from test_quality import configuration
+          cfg=configuration()
+          cfg['routing']['shadowsocks_format']='flat'
+          Path('config.local.json').write_text(json.dumps(cfg))
+          PY
+          python3 gateway.py render
+          python3 bootstrap.py
+          ./xray run -test -c runtime/test.json
       - name: Canary host-veth naming on disposable Docker endpoint
         working-directory: lab
         run: |
