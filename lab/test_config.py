@@ -113,9 +113,9 @@ class ConfigTests(unittest.TestCase):
     def test_bad_release_digest_never_installs(self):
         def fake(url,path):
             if path.name=='release':
-                path.write_text(json.dumps(dict(draft=False,prerelease=False,tag_name='v26.1.1',
+                path.write_text(json.dumps(dict(draft=False,prerelease=False,tag_name='v26.11.9',
                     assets=[dict(name='Xray-linux-64.zip',digest='sha256:'+'0'*64,
-                    browser_download_url='https://github.com/XTLS/Xray-core/releases/download/v26.1.1/Xray-linux-64.zip')])))
+                    browser_download_url='https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip')])))
             else:
                 path.write_bytes(b'not authentic')
         with tempfile.TemporaryDirectory() as tmp,patch.object(bootstrap,'ROOT',Path(tmp)), \

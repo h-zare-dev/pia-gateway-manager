@@ -18,7 +18,7 @@ if mem<2097152 or (b[1]-a[1])<.25*(b[0]-a[0]):
     raise SystemExit('Resource guard stopped expansion')
 PY
 }
-list=$(python3 -c 'from layout import slots,load_config,ROOT; print(*[s.tag for s in sorted(slots(load_config(ROOT/"runtime"/"applied.json")),key=lambda s:s.cc!="dk")],sep="\n")')
+list=$(python3 -c 'from layout import slots,load_config,ROOT; print(*[s.tag for s in slots(load_config(ROOT/"runtime"/"applied.json"))],sep="\n")')
 mapfile -t tags <<< "$list"
 for tag in "${tags[@]}"; do
     check_host

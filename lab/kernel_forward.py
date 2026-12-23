@@ -29,7 +29,7 @@ def names():
 
 
 def validate_network(info,net):
-    pools=info.get('IPAM',{}).get('Config',[])
+    pools=((info.get('IPAM') or {}).get('Config') or [])
     opts=info.get('Options',{})
     if (info.get('Driver')!='bridge' or info.get('EnableIPv6') or
         info.get('Labels',{}).get(LABEL)!='1' or
@@ -50,7 +50,7 @@ def ensure_network(net,create=False):
             raise RuntimeError('managed shared network missing; do not recover tunnels')
         target=ipaddress.IPv4Network(net['subnet'])
         for name in existing:
-            for pool in inspect_network(name).get('IPAM',{}).get('Config',[]):
+            for pool in ((inspect_network(name).get('IPAM') or {}).get('Config') or []):
                 if pool.get('Subnet'):
                     other=ipaddress.ip_network(pool['Subnet'])
                     if other.version==4 and target.overlaps(other):

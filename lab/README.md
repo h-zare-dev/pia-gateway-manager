@@ -7,7 +7,8 @@ The lab runs one Gluetun container per slot. Each has an independent WireGuard r
 ## Three direct exits
 
 Fresh installs select `config.direct.example.json`. Set `direct: true` only with
-kernel networking and one slot per enabled country. The existing field
+kernel networking. Without an explicit routing strategy it still requires one
+slot per enabled country. The existing field
 `balancer_port` is the production port for compatibility. It and the Guardian
 test port both select the slot directly. No balancer or observatory is emitted.
 For a fresh ten-slot deployment explicitly copy `config.kernel.example.json`
@@ -31,6 +32,128 @@ rmem_max, wmem_max, tcp_rmem and tcp_wmem and a host tcp_notsent_lowat of
 client queues, retransmission deltas, available memory and goodput under
 similar loads before adopting any of them. The installer does not set Go
 memory limits or modify Ansible.
+
+## Optional pooled direct gateways and quality recovery
+
+Keep `config.local.json` private and operator-controlled. The country codes,
+replica count, sparse slot indices, addresses, ports and target throughput are
+deployment inputs, never fixed by the recovery implementation. To pool multiple
+slots without a permanent auxiliary Xray, keep managed kernel networking and
+`direct: true`, and add these optional top-level settings to the existing config
+(the numbers are examples, not capacity guarantees):
+
+```json
+{
+  "routing": {
+    "strategy": "roundRobin",
+    "include_test_ports": false,
+    "shadowsocks_format": "legacy"
+  },
+  "quality": {
+    "enabled": true,
+    "download_mbps": 250,
+    "upload_mbps": 30,
+    "interval": 3600,
+    "retry_interval": 120,
+    "failures": 2,
+    "cooldown": 1800,
+    "blacklist_seconds": 21600,
+    "download_bytes": 20000000,
+    "upload_bytes": 5000000,
+    "timeout": 30,
+    "min_available_mib": 2048,
+    "latency_factor": 3,
+    "latency_floor_ms": 200,
+    "jitter_ms": 60,
+    "countries": {}
+  },
+  "interface_names": false
+}
+```
+
+All new options are opt-in. Shadowsocks format is selected independently:
+legacy emits settings.servers (compatible with the existing deployment and
+Xray 26.11.9); flat emits address, port, method and password directly under
+settings (required by Xray 26.12.22). Use the actual target node version, and
+validate the generated profile with a matching standalone executable. Existing
+private Xray executables are preserved. Fresh installs default to the reviewed
+matching release instead of an unbounded latest release; XRAY_RELEASE or
+XRAY_SOURCE remains available as an explicit override. Existing profiles render as before when they are
+absent. `routing.strategy` supports direct, roundRobin and leastLoad. The direct
+flag still controls the lightweight authenticated health probes and private
+HTTP proxy. RoundRobin exports one independent country pool, a 10-second
+concurrent Observatory and a BLOCK fallback. Test ports stay loopback-only
+in the offline test profile when include_test_ports is false. Panel imports
+remain an operator action. Selection is per connection, not byte-perfect
+balancing, and a live TCP connection is not migrated to another exit.
+
+Quality recovery shares the existing serialized timer and lock. Hard failures
+retain priority. Only one selected slot is evaluated for throughput per cycle;
+only one slot is allowed to recover. Each direction is measured independently
+using a bounded HTTPS download/upload over that slot's authenticated SS proxy.
+WireGuard byte counters taken immediately before and after the probe include
+the probe itself; do not add probe throughput again. A low probe with adequate
+aggregate throughput is healthy. A counter reset or unmeasurable/shared direct
+path is inconclusive, not an instruction to rotate. A low aggregate must be
+confirmed against a direct measurement, and repeated on separate checks.
+The direct comparison uses Cloudflare's speed endpoint and is not proof of
+where congestion occurred; a short transfer does not prove sustained capacity.
+The timer's health probes remain independent of bandwidth tests. A repeated
+latency spike can prompt earlier testing and quality rotation when a verified
+same-country peer is substantially better. Jitter observations use consecutive
+probe timings, not raw UDP jitter or packet loss. No speed rotation is attempted
+without a reachable same-country peer, good direct connectivity, sufficient free
+memory and CPU headroom. Latency thresholds can be overridden by lowercase
+country code in quality.countries (download_mbps, upload_mbps, latency_floor_ms,
+jitter_ms); unspecified slots use the base policy.
+
+A quality rotation excludes the current endpoint and recent failed candidates,
+plus endpoints reserved by other slots in the same country. It requests a fresh
+registration, verifies authenticated and HTTP routes and exit country, and
+requires adequate capacity in the failed test directions before accepting a new
+endpoint. If all attempts fail, the previous local configuration is restored
+and its connectivity checked again. The old endpoint may still fail if remote
+registration is no longer valid. The prior private env is retained in
+runtime/quality-rollback/ for operator recovery after interruption; never print
+or commit it. The blacklist is used for quality rotation, not as a reason to
+prevent the normal availability-first restart/recovery of a dead slot.
+Private state and the existing 72-hour journal record results and reasons.
+`gateway.py report` reports per-slot and complete per-country RX and TX
+separately. The aggregate historical Mbps field is retained for compatibility.
+There are no new exporters, dashboards, public listeners, or host TCP settings.
+Budget per due slot: 25 MB payload at the example transfer sizes, plus direct
+control transfers and retries where needed. Actual schedules depend on health
+cycles, resource guards and enrollment.
+
+### Host interface names (experimental, explicitly opt in)
+
+`python3 gateway.py interfaces` maps each enrolled slot to its real host veth.
+For an owned shared bridge, `interface_names: true` opts into deterministic
+`veth-<country>-<slot>` names. This is a real kernel interface rename, not a
+Grafana alias. Existing names are left alone until explicitly requested, while
+new or manager-recreated slots are named after validation. Run
+`python3 gateway.py name-interfaces <tag>` for a **single** healthy canary, in a
+maintenance window. The interface may briefly go down; existing connections
+can be affected. Verify authenticated connectivity, country, isolation, Docker
+stop/start/recreate and the existing monitoring query on the actual installed
+Docker version before enabling the other slots. The project saves Docker's
+original name privately, verifies link ownership by container and peer ifindex,
+refuses collisions/unknown interfaces, restores the old name on failure and
+before manager-controlled lifecycle operations. Use
+`python3 gateway.py restore-interfaces <tag>` before independent Docker
+operations or when opting out. External Docker operations and daemon restarts
+are not controlled by the manager: restore the names first. If a stale
+ownership record or unexplained link is found, stop naming rather than
+overwriting any link. No physical NIC, bridge, eth0 or tun0 is renamed.
+No Grafana or Prometheus configuration is edited; the current dashboard must
+include the new device names for them to appear, and older random-name history
+is not relabeled.
+
+An existing custom forwarding implementation is still a migration blocker.
+Back up local runtime/units, verify the prior table, bridge, port/IP bindings
+and isolation, and review an atomic migration to the managed forwarding table
+before applying any upstream update. Never silently replace an unmanaged table,
+run both forwarding implementations, or let an old timer overwrite the new one.
 
 ## Preflight
 
@@ -69,7 +192,7 @@ bash stage.sh --first
 python3 gateway.py status
 ```
 
-The installer validates the desired settings and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the latest stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
+The installer validates the desired settings and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the explicitly selected or schema-compatible pinned stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
 
 Enter credentials interactively without recording the terminal. Alternatively, provision lab/.env with mode 0600, literal PIA_USER and PIA_PASS lines, no shell quoting. Do not copy the pilot credentials or keys. Treat Docker access as privileged. The installer enables pia-ss-lab.timer. It does not enroll any new slots. Stage checks the existing node identity and samples CPU and RAM around each slot. The first slot is DK if enabled, otherwise the first configured country.
 

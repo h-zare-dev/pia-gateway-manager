@@ -15,9 +15,11 @@ import subprocess as sp
 import sys
 import time
 
-from layout import ROOT, PROJECT, slots, compose, export, network_settings
+from layout import ROOT, PROJECT, slots, compose, export, network_settings, routing_settings
 import kernel_forward
 import direct_check
+import quality
+import interface_names
 sys.path.insert(0,str(ROOT.parent))
 import manager as pia
 
@@ -35,7 +37,15 @@ def save(path, data):
     write(path,json.dumps(data,indent=2)+'\n')
 
 
-def dc(*args,folder=D):
+def dc(*args,folder=None):
+    folder=folder or D
+    if args and args[0] in ('up','restart','rm','down'):
+        if args[0]=='down':
+            interface_names.restore_all(D)
+        else:
+            for tag in args[1:]:
+                if interface_names.TAG.fullmatch(tag):
+                    interface_names.restore(D,tag)
     return run(['docker','compose','--env-file','/dev/null','-p',PROJECT,
                 '-f',str(folder/'compose.json'),*args],timeout=150).decode().strip()
 
@@ -62,7 +72,10 @@ def render(items,folder=None):
         passwords[s.tag]=read((folder/env(s).name))['SHADOWSOCKS_PASSWORD']
     save(folder/'compose.json',model(items))
     for mode in (('test','panel') if direct() else ('test','panel','probe')):
-        save(folder/(mode+'.json'),export(items,passwords,mode,SETTINGS['shadowsocks']['cipher'],direct=direct()))
+        save(folder/(mode+'.json'),export(items,passwords,mode,
+            SETTINGS['shadowsocks']['cipher'],direct=direct(),strategy=routing_settings(SETTINGS),
+            panel_tests=(SETTINGS.get('routing') or {}).get('include_test_ports',True),
+            ss_format=(SETTINGS.get('routing') or {}).get('shadowsocks_format','legacy')))
     write(folder/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
         f'{s.cc},{s.balance},{s.test},{s.ss},{s.tag}\n' for s in items))
 
@@ -129,45 +142,79 @@ def choices(s, pool, current, others):
                   key=lambda row:(row[0]!=current,row[2]))[:3]
 
 
-def register(s):
+def name_slot(s):
+    if not SETTINGS.get('interface_names',False):
+        return True
+    try:
+        # Naming is opt-in. If it affects health, restore Docker's original name.
+        name=interface_names.assign(D,s.tag)
+        if probe(s) is None or exit_info(s)[1]!=s.cc.upper():
+            interface_names.restore(D,s.tag)
+            raise RuntimeError('post-rename verification failed')
+        print(s.tag,'interface',name,flush=True)
+        return True
+    except (RuntimeError,OSError,ValueError,sp.SubprocessError) as exc:
+        try:
+            interface_names.restore(D,s.tag)
+        except (RuntimeError,OSError,ValueError,sp.SubprocessError):
+            print(s.tag,'interface restoration needs operator review',flush=True)
+        print(s.tag,'interface naming failed:',type(exc).__name__,flush=True)
+        return False
+
+
+def register(s, excluded=None, validate_candidate=None, on_failure=None):
     existing=read(env(s))
     current=existing.get('WIREGUARD_ENDPOINT_IP')
     used={read(env(t)).get('WIREGUARD_ENDPOINT_IP') for t in ALL
           if t.cc==s.cc and t!=s and env(t).exists()}
     data=json.loads(pia.curl([pia.LIST]).splitlines()[0])
-    pool=choices(s,pia.candidates(data,s.cc.upper()),current,used)
+    pool=choices(s,pia.candidates(data,s.cc.upper()),current,used | set(excluded or ()))
     if not pool:
-        raise RuntimeError('no unused endpoint')
+        print(s.tag,'no unused eligible endpoint',flush=True)
+        return False
     ca=D/'pia-ca.crt'
     if not ca.exists():
         write(ca,pia.curl([pia.CA_URL]).decode('ascii'))
     token=pia.auth()
     original=env(s).read_text()
     changed=False
-    for ip,cn,_,region in pool:
-        try:
-            private=existing.get('WIREGUARD_PRIVATE_KEY') if ip==current else None
-            private=private or run(['wg','genkey']).decode().strip()
-            pub=run(['wg','pubkey'],(private+'\n').encode()).decode().strip()
-            reply=json.loads(pia.curl(['--connect-to',f'{cn}:1337:{ip}:1337',
-                '--cacert',str(ca),'--get','--data-urlencode','pt@-',
-                '--data-urlencode','pubkey='+pub,f'https://{cn}:1337/addKey'],token.encode()))
-            fresh=pia.config(ip,private,reply)
-            write(env(s),fresh+'SHADOWSOCKS_PASSWORD='+existing['SHADOWSOCKS_PASSWORD']+'\n')
-            changed=True
-            dc('up','-d','--no-deps','--force-recreate',s.tag)
-            if ready(s):
-                print(s.tag,'registered',region,ip,flush=True)
-                return True
-        except (RuntimeError,KeyError,ValueError,sp.TimeoutExpired):
+    accepted=False
+    try:
+        for ip,cn,_,region in pool:
+            try:
+                private=existing.get('WIREGUARD_PRIVATE_KEY') if ip==current else None
+                private=private or run(['wg','genkey']).decode().strip()
+                pub=run(['wg','pubkey'],(private+'\n').encode()).decode().strip()
+                reply=json.loads(pia.curl(['--connect-to',f'{cn}:1337:{ip}:1337',
+                    '--cacert',str(ca),'--get','--data-urlencode','pt@-',
+                    '--data-urlencode','pubkey='+pub,f'https://{cn}:1337/addKey'],token.encode()))
+                fresh=pia.config(ip,private,reply)
+                write(env(s),fresh+'SHADOWSOCKS_PASSWORD='+existing['SHADOWSOCKS_PASSWORD']+'\n')
+                changed=True
+                dc('up','-d','--no-deps','--force-recreate',s.tag)
+                if ready(s) and exit_info(s)[1]==s.cc.upper() and (
+                        validate_candidate is None or validate_candidate(s)):
+                    name_slot(s)
+                    accepted=True
+                    print(s.tag,'registered',region,ip,flush=True)
+                    return True
+            except (RuntimeError,KeyError,ValueError,sp.TimeoutExpired):
+                pass
             print(s.tag,'candidate failed',ip,flush=True)
-    if changed:
-        write(env(s),original)
-        if current and current not in used:
-            dc('up','-d','--no-deps','--force-recreate',s.tag)
-        else:
-            dc('rm','-sf',s.tag)
-    return False
+            if on_failure is not None:
+                on_failure(ip)
+        return False
+    finally:
+        if changed and not accepted:
+            write(env(s),original)
+            if current and current not in used:
+                dc('up','-d','--no-deps','--force-recreate',s.tag)
+                if ready(s) and exit_info(s)[1]==s.cc.upper():
+                    name_slot(s)
+                else:
+                    print(s.tag,'rollback connectivity unverified',flush=True)
+            else:
+                dc('rm','-sf',s.tag)
 
 
 def ready(s):
@@ -200,10 +247,99 @@ def recover(s):
         try:
             dc('restart',s.tag)
             if ready(s):
+                name_slot(s)
                 return True
         except (RuntimeError,sp.TimeoutExpired):
             pass
     return register(s)
+
+
+def quality_check(selected,latency,child,config):
+    # Share the gateway lock and hard-failure recovery budget. One slot per cycle.
+    now=time.time()
+    if not quality.enough_resources(config):
+        print('quality checks deferred: resource guard')
+        return 0
+    due=[s for s in selected if latency[s] is not None and quality.due(state(s),now)]
+    if not due or child.poll() is not None:
+        return 0
+    # Oldest due wins: no starvation from a repeatedly bad slot.
+    s=min(due,key=lambda x:state(x).get('quality',{}).get('next_test',0))
+    cfg=quality.policy(config,s)
+    st=state(s)
+    q=st.setdefault('quality',{})
+    proxy='socks5h://127.0.0.1:'+str(s.probe)
+    cid=dc('ps','-q',s.tag)
+    results={}
+    for direction,key in (('rx','download_mbps'),('tx','upload_mbps')):
+        if child.poll() is not None:
+            return 1
+        m=quality.measure(cid,proxy,direction,cfg)
+        control=None
+        if quality.verdict(m,None,cfg[key])=='shared_or_unknown':
+            control=quality.transfer(None,direction,cfg)
+        results[direction]=m | {'direct_mbps':control,
+            'verdict':quality.verdict(m,control,cfg[key])}
+    speed_bad=quality.record(st,results,cfg,now)
+    # A same-country healthy peer protects service while one slot rotates.
+    peers=[p for p in selected if p!=s and p.cc==s.cc and latency[p] is not None
+           and state(p).get('quality',{}).get('latency_bad',0)<cfg['failures']]
+    peer=next((p for p in peers if exit_info(p)[1]==p.cc.upper()),None)
+    latency_bad=(peer is not None and q.get('latency_bad',0)>=cfg['failures']
+            and latency[s]>max(cfg['latency_floor_ms'],latency[peer]*cfg['latency_factor']))
+    save(D/(s.tag+'.state'),st)
+    print(s.tag,'quality',json.dumps(results,separators=(',',':')),flush=True)
+    if not (speed_bad or latency_bad) or now<q.get('rotate_after',0):
+        return 0
+    if not peer or not pia.probe() or child.poll() is not None or not quality.enough_resources(config):
+        print(s.tag,'rotation deferred: no healthy same-country peer or direct path')
+        return 0
+    current=read(env(s)).get('WIREGUARD_ENDPOINT_IP')
+    if not current:
+        return 0
+    excluded={current}
+    for t in ALL:
+        if t.cc==s.cc:
+            excluded.update(quality.blacklist(st if t==s else state(t),now))
+    q['rotate_after']=now+cfg['cooldown']
+    q['last_reason']='throughput' if speed_bad else 'latency'
+    q['last_attempt']=now
+    # Persist cooldown before mutation, including process crashes.
+    save(D/(s.tag+'.state'),st)
+
+    def rejected(ip):
+        quality.ban(st,ip,cfg,time.time())
+        save(D/(s.tag+'.state'),st)
+
+    def accept(candidate):
+        if child.poll() is not None:
+            return False
+        ms=probe(candidate)
+        if ms is None or (latency_bad and ms>max(cfg['latency_floor_ms'],
+                                                latency[peer]*cfg['latency_factor'])):
+            return False
+        new_cid=dc('ps','-q',candidate.tag)
+        for direction,key in (('rx','download_mbps'),('tx','upload_mbps')):
+            if results[direction]['verdict']=='bad':
+                measured=quality.measure(new_cid,proxy,direction,cfg)
+                if quality.verdict(measured,None,cfg[key])!='good':
+                    return False
+        return True
+
+    backup=D/'quality-rollback'
+    backup.mkdir(mode=0o700,exist_ok=True)
+    write(backup/env(s).name,env(s).read_text())
+    if not register(s,excluded=excluded,validate_candidate=accept,on_failure=rejected):
+        q['last_result']='failed_or_rolled_back'
+        q['next_test']=time.time()+cfg['cooldown']
+        save(D/(s.tag+'.state'),st)
+        return 1
+    quality.ban(st,current,cfg,time.time())
+    q.update(last_result='rotated',bad_streak=0,latency_bad=0,latencies=[],
+             next_test=time.time()+cfg['interval'])
+    st.update(fails=0,next=0,observed=0,recoveries=st['recoveries']+1)
+    save(D/(s.tag+'.state'),st)
+    return 0
 
 
 def cycle(selected,action,child):
@@ -213,6 +349,7 @@ def cycle(selected,action,child):
         raise RuntimeError('probe exited')
     failed=False
     due=[]
+    qconfig=quality.settings(SETTINGS)
     for s,ms in latency.items():
         st=state(s)
         if action=='status':
@@ -220,8 +357,13 @@ def cycle(selected,action,child):
             print(s.tag,ms,'ms' if ms is not None else 'DOWN',ip,cc)
             failed |= ms is None or cc!=s.cc.upper()
             continue
-        if update(st,ms is not None,time.time()):
+        now=time.time()
+        if update(st,ms is not None,now):
             due.append(s)
+        if qconfig['enabled'] and quality.observe(st,ms,quality.policy(qconfig,s),now):
+            q=st['quality']
+            if now>=q.get('rotate_after',0) and now>=q.get('last_test',0)+qconfig['retry_interval']:
+                q['next_test']=min(q.get('next_test',now),now)
         if ms is not None and time.time()-st.get('observed',0)>900:
             ip,cc=exit_info(s)
             if ip and cc:
@@ -248,6 +390,9 @@ def cycle(selected,action,child):
         st.update(fails=0,next=0,observed=0,recoveries=st['recoveries']+1,
                   duration=round(time.time()-start,1))
         save(D/(s.tag+'.state'),st)
+        return 0
+    if not due and qconfig['enabled']:
+        return quality_check(selected,latency,child,qconfig)
     return 0
 
 
@@ -327,6 +472,7 @@ def reconcile(tags, action, confirm):
                         dc('up','-d','--no-deps','--force-recreate',tag,folder=tmp)
                         if not ready(next(s for s in ALL if s.tag==tag)):
                             raise RuntimeError('failed health check: '+tag)
+                        name_slot(next(s for s in ALL if s.tag==tag))
         except Exception:
             if net['mode']=='kernel' and prior and previous_net['mode']=='kernel':
                 kernel_forward.ensure(prior,slots(prior))
@@ -350,7 +496,8 @@ def reconcile(tags, action, confirm):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['render','validate','start','status','refresh',
-                    'check','report','remove','plan','apply','countries','forward'])
+                    'check','report','remove','plan','apply','countries','forward',
+                    'interfaces','name-interfaces','restore-interfaces'])
     parser.add_argument('tags',nargs='*')
     parser.add_argument('--confirm-changes',action='store_true')
     args=parser.parse_args()
@@ -376,7 +523,7 @@ def execute(args,parser):
     applied=D/'applied.json'
     tags=json.loads(active.read_text()) if active.exists() else []
     action=args.action
-    if args.tags and action not in ('status','start','refresh'):
+    if args.tags and action not in ('status','start','refresh','interfaces','name-interfaces','restore-interfaces'):
         parser.error('unexpected tags')
     if action=='remove':
         if (D/'compose.json').exists():
@@ -406,6 +553,21 @@ def execute(args,parser):
     if not applied.exists():
         raise RuntimeError('Run apply before managing slots')
     configure(load_config(applied))
+    if action in ('interfaces','restore-interfaces'):
+        selected=[s for s in ALL if s.tag in (args.tags or tags)]
+        if set(args.tags)-{s.tag for s in selected} or set(args.tags)-set(tags):
+            parser.error('unknown or inactive slot')
+        if action=='restore-interfaces' and not args.tags:
+            parser.error('restore-interfaces requires explicit tags')
+        failed=False
+        for s in selected:
+            if action=='restore-interfaces':
+                interface_names.restore(D,s.tag)
+            item=interface_names.mapping(s.tag)
+            if not item:
+                failed=True
+            print(s.tag,item['name'] if item else 'DOWN')
+        return int(failed)
     if action=='forward':
         kernel_forward.ensure(SETTINGS,ALL)
         return 0
@@ -414,6 +576,8 @@ def execute(args,parser):
     known={s.tag:s for s in ALL}
     if set(tags+args.tags)-known.keys():
         parser.error('unknown or removed slot')
+    if action=='name-interfaces' and (not args.tags or not SETTINGS.get('interface_names')):
+        parser.error('name-interfaces requires explicit tags and opt-in config')
     if action=='refresh' and len(args.tags)!=1:
         parser.error('refresh requires exactly one tag')
     if action=='start' and not args.tags:
@@ -434,6 +598,11 @@ def execute(args,parser):
     with checker(selected=selected) as child:
         if action in ('check','status'):
             return cycle(selected,action,child)
+        if action=='name-interfaces':
+            for s in selected:
+                if probe(s) is None or exit_info(s)[1]!=s.cc.upper() or not name_slot(s):
+                    return 1
+            return 0
         if not pia.probe():raise RuntimeError('direct probe failed')
         for s in selected:
             if child.poll() is not None:return 1
@@ -446,6 +615,8 @@ def execute(args,parser):
                 if current and current not in reserved:
                     dc('up','-d','--no-deps',s.tag)
                     ok=ready(s)
+                    if ok:
+                        name_slot(s)
                 else:
                     ok=False
                 if not ok and not register(s):return 1
