@@ -9,46 +9,48 @@ from layout import compose, export, slots
 
 class Lab(unittest.TestCase):
     def setUp(self):
-        from layout import load_config, EXAMPLE
-        self.items=slots(load_config(EXAMPLE))
+        from layout import load_config, ROOT
+        self.cfg=load_config(ROOT/'config.kernel.example.json')
+        self.items=slots(self.cfg)
         self.passwords={s.tag:'demo-'+s.tag for s in self.items}
 
     def test_ports(self):
         ports=[]
         for i,cc in enumerate(['it','be','dk','at','ch'],1):
             group=[s for s in self.items if s.cc==cc]
-            self.assertEqual([s.test for s in group],[20000+1000*i+n for n in (1,2,3)])
+            self.assertEqual([s.test for s in group],[20000+1000*i+n for n in (1,2)])
             self.assertEqual({s.balance for s in group},{2000+i})
             ports.extend([p for s in group for p in (s.test,s.ss,s.probe)])
-        self.assertEqual(len(set(ports)),45)
+        self.assertEqual(len(set(ports)),30)
 
     def test_invalid_layout(self):
         with self.assertRaises(ValueError):slots({'be':[1,3,19001],'dk':[2,3,19002]})
         with self.assertRaises(ValueError):slots({'it':[1,0,19001]})
 
     def test_compose(self):
-        c=compose(self.items)
-        self.assertEqual(len(c['services']),15)
+        c=compose(self.items,network=self.cfg['network'])
+        self.assertEqual(len(c['services']),10)
+        self.assertEqual(list(c['networks']),['shared'])
         for tag,v in c['services'].items():
-            self.assertEqual(v['networks'],[tag])
-            self.assertTrue(v['ports'][0].startswith('127.0.0.1:'))
-            self.assertEqual(v['environment']['HTTPPROXY'],'off')
+            self.assertNotIn('ports',v)
+            self.assertEqual(v['networks']['shared']['ipv4_address'],self.cfg['network']['addresses'][tag])
+            self.assertEqual(v['environment']['HTTPPROXY'],'on')
             self.assertNotIn('PASSWORD',str(v))
 
     def test_fail_closed(self):
-        c=export(self.items,self.passwords)
-        self.assertEqual(len(c['inbounds']),20)
+        c=export(self.items,self.passwords,strategy='leastLoad')
+        self.assertEqual(len(c['inbounds']),15)
         self.assertTrue(all(i['listen']=='127.0.0.1' for i in c['inbounds']))
         self.assertEqual(c['outbounds'][0]['protocol'],'blackhole')
         self.assertNotIn('freedom',str(c))
         for b in c['routing']['balancers']:
             self.assertEqual(b['fallbackTag'],'BLOCK')
-            self.assertEqual(len(b['selector']),3)
+            self.assertEqual(len(b['selector']),2)
             self.assertEqual(len({t[:6] for t in b['selector']}),1)
-        self.assertEqual(len(c['burstObservatory']['subjectSelector']),15)
+        self.assertEqual(len(c['burstObservatory']['subjectSelector']),10)
 
     def test_panel(self):
-        c=export(self.items,self.passwords,'panel')
+        c=export(self.items,self.passwords,'panel',strategy='leastLoad')
         self.assertNotIn('inbounds',c)
         for s in self.items:
             self.assertTrue(any(r.get('outboundTag')==s.tag and r['localPort']==str(s.test)
@@ -78,22 +80,23 @@ class Lab(unittest.TestCase):
 
     def test_render_preserves_password(self):
         with tempfile.TemporaryDirectory() as d,patch.object(g,'D',Path(d)):
+            g.configure(self.cfg)
             g.render(self.items)
             a=g.env(self.items[0]).read_text()
             g.render(self.items)
             self.assertEqual(a,g.env(self.items[0]).read_text())
             self.assertNotIn(a.strip().split('=')[1],(Path(d)/'compose.json').read_text())
-            self.assertEqual(len(set(g.env(s).read_text() for s in self.items)),15)
+            self.assertEqual(len(set(g.env(s).read_text() for s in self.items)),10)
 
     def test_profile(self):
         from panel_profile import build
         template={'inbounds':[dict(protocol='vless',tag='VLESS_TCP_NOTLS_WIRE',
                      settings=dict(clients=['old'],decryption='none'))]}
-        fragment=export(self.items,self.passwords,'panel')
+        fragment=export(self.items,self.passwords,'panel',strategy='leastLoad')
         with self.assertRaises(ValueError):build(template,fragment,self.items)
         template['inbounds'][0]['streamSettings']={'security':'tls'}
         profile=build(template,fragment,self.items)
-        self.assertEqual(len(profile['inbounds'][0]['port'].split(',')),20)
+        self.assertEqual(len(profile['inbounds'][0]['port'].split(',')),15)
         self.assertFalse(profile['inbounds'][0]['settings']['clients'])
         self.assertNotIn('DIRECT',str(profile))
 

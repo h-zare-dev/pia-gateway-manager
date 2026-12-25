@@ -18,9 +18,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 bootstrap.py
-      - name: Validate Xray profiles
+      - name: Validate Xray profile
         working-directory: lab
         run: |
-          for file in probe test; do
-            ./xray run -test -c "runtime/$file.json"
-          done
+          test ! -e runtime/probe.json
+          ./xray run -test -c runtime/test.json

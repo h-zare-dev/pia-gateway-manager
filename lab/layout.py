@@ -26,7 +26,7 @@ class Slot:
         return f'pia-{self.cc}-{self.n:02}'
 
 LOCAL = ROOT/'config.local.json'
-EXAMPLE = ROOT/'config.example.json'
+EXAMPLE = ROOT/'config.direct.example.json'
 CIPHERS = (METHOD, 'aes-256-gcm', 'chacha20-ietf-poly1305')
 
 
@@ -59,10 +59,10 @@ def slots(spec=None):
         spec = load_config()
     fields({k:v for k,v in spec.items() if k not in ('network','direct','routing','quality','interface_names')},'countries wireguard healthcheck shadowsocks')
     wg, health = spec['wireguard'], spec['healthcheck']
-    if type(spec.get('direct',False)) is not bool:
-        raise ValueError('direct must be a boolean')
-    if spec.get('direct') and spec.get('network',{}).get('mode')!='kernel':
-        raise ValueError('direct profile requires kernel forwarding')
+    if type(spec.get('direct',True)) is not bool or not spec.get('direct',True):
+        raise ValueError('direct must be true')
+    if spec.get('network',{}).get('mode')!='kernel':
+        raise ValueError('kernel network mode is required')
     routing_settings(spec)
     from quality import settings as quality_settings
     quality_settings(spec)
@@ -119,13 +119,13 @@ def slots(spec=None):
 
 
 def network_settings(spec,items):
-    """Old configs remain published. Kernel mode requires explicit stable addresses."""
-    net=spec.get('network',{'mode':'published'})
-    if net=={'mode':'published'}:
-        return net
+    """Managed kernel bridge mode requires explicit stable private addresses."""
+    net=spec.get('network')
+    if not isinstance(net,dict):
+        raise ValueError('kernel network configuration is required')
     fields(net,'mode subnet gateway addresses')
     if net['mode']!='kernel':
-        raise ValueError('unknown network mode')
+        raise ValueError('only kernel network mode is supported')
     if not isinstance(net['subnet'],str) or not isinstance(net['gateway'],str):
         raise ValueError('subnet and gateway must be IPv4 strings')
     subnet=ipaddress.IPv4Network(net['subnet'],strict=True)
@@ -145,40 +145,34 @@ def network_settings(spec,items):
     return net
 
 
-def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None, direct=False):
+def compose(items, mtu=1280, keepalive=25, cipher=METHOD, network=None):
     if not 1280 <= mtu <= 1420:
         raise ValueError('unsupported MTU')
+    if not network or network.get('mode')!='kernel':
+        raise ValueError('only kernel network mode is supported')
     services = {}
     for s in items:
         services[s.tag] = dict(
             image=IMAGE, restart='unless-stopped', cap_add=['NET_ADMIN'],
-            devices=['/dev/net/tun:/dev/net/tun'], networks=[s.tag],
+            devices=['/dev/net/tun:/dev/net/tun'],
+            networks={'shared':{'ipv4_address':network['addresses'][s.tag]}},
             env_file=[f'./{s.tag}.env'],
-            ports=[f'127.0.0.1:{s.ss}:8388/tcp'],
             logging=dict(driver='json-file',options={'max-size':'5m','max-file':'2'}),
             environment=dict(VPN_SERVICE_PROVIDER='custom',VPN_TYPE='wireguard',
                 WIREGUARD_IMPLEMENTATION='kernelspace',WIREGUARD_MTU=str(mtu),
                 WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=f'{keepalive}s',
                 WIREGUARD_ALLOWED_IPS='0.0.0.0/0',FIREWALL='on',
-                FIREWALL_INPUT_PORTS='8388',HTTPPROXY='off',SHADOWSOCKS='on',
+                FIREWALL_INPUT_PORTS='8388,8888',HTTPPROXY='on',
+                HTTPPROXY_LISTENING_ADDRESS=':8888',SHADOWSOCKS='on',
                 SHADOWSOCKS_CIPHER=cipher,SHADOWSOCKS_LISTENING_ADDRESS=':8388'))
-    if network and network['mode']=='kernel':
-        for s in items:
-            services[s.tag].pop('ports')
-            if direct:
-                services[s.tag]['environment'].update(
-                    HTTPPROXY='on', HTTPPROXY_LISTENING_ADDRESS=':8888',
-                    FIREWALL_INPUT_PORTS='8388,8888')
-            services[s.tag]['networks']={'shared':{'ipv4_address':network['addresses'][s.tag]}}
-        return dict(name=PROJECT,services=services,
-                    networks={'shared':{'external':True,'name':PROJECT+'_shared'}})
-    return dict(name=PROJECT,services=services,networks={s.tag:{} for s in items})
+    return dict(name=PROJECT,services=services,
+                networks={'shared':{'external':True,'name':PROJECT+'_shared'}})
 
 
 def routing_settings(spec):
     routing = spec.get('routing')
     if routing is None:
-        return 'direct' if spec.get('direct') else 'leastLoad'
+        return 'direct'
     if (not isinstance(routing,dict) or 'strategy' not in routing or
             set(routing)-{'strategy','include_test_ports','shadowsocks_format'} or
             type(routing.get('include_test_ports',True)) is not bool):
@@ -190,14 +184,13 @@ def routing_settings(spec):
     return routing['strategy']
 
 
-def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=None, panel_tests=True, ss_format='legacy'):
-    """test = private loopback SOCKS, probe = individual only, panel = merge fragment."""
-    if mode not in ('test','probe','panel') or not items:
+def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', panel_tests=True, ss_format='legacy'):
+    """test = private loopback SOCKS, panel = merge fragment."""
+    if mode not in ('test','panel') or not items:
         raise ValueError('invalid export')
     cfg = dict(log={'loglevel':'warning'},inbounds=[],
                outbounds=[dict(tag='BLOCK',protocol='blackhole')],
                routing={'rules':[], 'balancers':[]})
-    strategy = strategy or ('direct' if direct else 'leastLoad')
     if strategy not in ('direct', 'leastLoad', 'roundRobin'):
         raise ValueError('unknown routing strategy')
     if ss_format not in ('legacy','flat'):
@@ -221,14 +214,14 @@ def export(items, passwords, mode='test', cipher=METHOD, direct=False, strategy=
         cfg['outbounds'].append(dict(tag=s.tag,protocol='shadowsocks',
                                      settings={'servers':[server]} if ss_format=='legacy' else server))
         if mode!='panel' or panel_tests:
-            bind(s.probe if mode=='probe' else s.test,s.tag)
+            bind(s.test,s.tag)
     if strategy=='direct':
         if len({s.cc for s in items})!=len(items):
             raise ValueError('ambiguous direct route')
         del route['balancers']
         for s in items:
             bind(s.balance,s.tag)
-    elif mode!='probe':
+    else:
         for cc in dict.fromkeys(s.cc for s in items):
             group = [s for s in items if s.cc==cc]
             tag = 'balancer-pia-'+NAMES.get(cc,cc)

@@ -20,7 +20,7 @@ class KernelTests(unittest.TestCase):
             self.assertEqual(service['networks']['shared']['ipv4_address'],self.net['addresses'][s.tag])
             self.assertEqual(service['environment']['FIREWALL'],'on')
             self.assertEqual(service['environment']['WIREGUARD_IMPLEMENTATION'],'kernelspace')
-        panel=layout.export(self.items,{s.tag:'synthetic' for s in self.items},'panel')
+        panel=layout.export(self.items,{s.tag:'synthetic' for s in self.items},'panel',strategy='leastLoad')
         self.assertEqual(len(panel['routing']['balancers']),5)
         self.assertTrue(all(b['fallbackTag']=='BLOCK' for b in panel['routing']['balancers']))
         self.assertTrue(all(o['settings']['servers'][0]['address']=='127.0.0.1' for o in panel['outbounds'][1:]))

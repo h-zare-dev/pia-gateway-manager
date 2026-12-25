@@ -2,14 +2,15 @@
 
 ## Scope and trust boundary
 
-Use lab/ for the v0.3.0 candidate. The root manager.py exports PIA helpers and also contains a separate legacy CLI. Never run that CLI, the root compose.yaml or pilot timer during lab work. Do not edit the checkout to fix an installation problem unless the operator explicitly asks for development work. Report the failing stage and sanitized evidence.
+Use lab/ as the self-contained gateway manager (project: pia-ss-lab). Legacy pilot files and the old published / auxiliary-Xray modes have been removed; only the managed shared-bridge kernel mode with dual HTTP + ephemeral `ss-local` probing is supported. Do not edit the checkout to fix an installation problem unless the operator explicitly asks for development work. Report the failing stage and sanitized evidence.
 
 The operator supplies the target host, SSH identity and deployment authorization separately. This repository grants no access. Check the SSH host key, hostname, address and approved Git revision. Do not copy SSH keys or use another host as a fallback. Never change PasarGuard, its Xray process or its published profile. A lab deployment ends before any panel import. Never reboot, restart Docker, flush firewall rules, change host routing or use global prune.
 
 ## Files and state
 
 - Full module map, configuration schema, naming/port conventions, Xray schema compatibility and CLI reference live in docs/architecture.md.
-- lab/config.example.json is public. lab/config.local.json is the operator's desired state. Keep it across upgrades. Do not overwrite or auto-commit it.
+- lab/config.direct.example.json and lab/config.kernel.example.json are public templates. lab/config.local.json is the operator's desired state. Keep it across upgrades. Do not overwrite or auto-commit it.
+- lab/pia.py holds shared PIA API, WireGuard config, atomic write, and direct probe helpers.
 - lab/layout.py validates settings and generates the Compose and Xray models. lab/preflight.py checks ports and computes service differences.
 - lab/gateway.py runs from lab/. The timer uses runtime/applied.json. runtime/active.json lists enrolled tags. A pending slot has configuration but no guaranteed connection. Never hand-edit runtime state.
 - lab/bootstrap.py installs a private executable. Prefer a trusted version matching the node. Never execute commands in the node container to change it.
@@ -29,7 +30,7 @@ The operator supplies the target host, SSH identity and deployment authorization
 
 ## Development verification
 
-Use Python standard library only. Keep the legacy pilot intact. Run python3 -m unittest -v from lab/ and bash -n on every script. Use a disposable checkout for render/validate, never an installed runtime. Validate Compose and Xray syntax in CI. Include regression coverage for configuration changes, port allocation, retirement, recovery and secret handling.
+Use Python standard library only. Run python3 -m unittest -v from lab/ and bash -n on every script. Use a disposable checkout for render/validate, never an installed runtime. Validate Compose and Xray syntax in CI. Include regression coverage for configuration changes, port allocation, retirement, recovery and secret handling.
 
 
 ## Optimized fresh installs

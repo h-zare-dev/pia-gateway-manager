@@ -1,8 +1,8 @@
 # PIA Gateway Manager Architecture Reference
 
-Technical reference for the repository layout, configuration schema, runtime mechanics, and PasarGuard/Xray integration of `pia-gateway-manager` (`v0.3.0 candidate`).
+Technical reference for the repository layout, configuration schema, runtime mechanics, and PasarGuard/Xray integration of `pia-gateway-manager`.
 
-For step-by-step installation and operational procedures, see [lab/README.md](../lab/README.md). For Persian quickstart, see [README.md](../README.md). For agent boundaries and deployment invariants, see [AGENTS.md](../AGENTS.md). For the original root pilot, see [docs/legacy-pilot.md](legacy-pilot.md).
+For step-by-step installation and operational procedures, see [lab/README.md](../lab/README.md). For Persian quickstart, see [README.md](../README.md). For agent boundaries and deployment invariants, see [AGENTS.md](../AGENTS.md).
 
 ---
 
@@ -12,22 +12,17 @@ For step-by-step installation and operational procedures, see [lab/README.md](..
 .
 ├── AGENTS.md                        # Agent guardrails, trust boundaries, deployment checklist
 ├── README.md                        # Persian overview, quickstart, config mode summary
-├── docs/
-│   ├── architecture.md              # This technical reference
-│   └── legacy-pilot.md              # Standalone v0.1 pilot documentation (DE/US/AL HTTP proxy)
-├── compose.yaml                     # Legacy v0.1 Docker Compose (pia-gateway-pilot)
-├── manager.py                       # Legacy v0.1 CLI + shared PIA API/key/probe helpers imported by lab/
-├── pia-gateway.service              # Legacy v0.1 systemd oneshot service
-├── pia-gateway.timer                # Legacy v0.1 systemd timer
 ├── .env.example                     # Sample PIA_USER / PIA_PASS template
+├── docs/
+│   └── architecture.md              # This technical reference
 ├── .github/workflows/
-│   ├── lab.yml                      # Unit tests, shell syntax, published Compose/Xray validation
+│   ├── lab.yml                      # Unit tests, shell syntax, default Compose/Xray validation
 │   └── kernel-forward.yml           # Direct, kernel nftables, pooled roundRobin, flat SS & veth CI
-└── lab/                             # Active v0.3.0 candidate (project: pia-ss-lab)
+└── lab/                             # Self-contained gateway manager (project: pia-ss-lab)
     ├── README.md                    # Full English install, upgrade, rollback & ops guide
-    ├── config.direct.example.json   # Default fresh install: kernel bridge, 3 direct exits (IT/AT/CH)
-    ├── config.kernel.example.json   # Opt-in kernel bridge: 10 slots (5×2), leastLoad balancers
-    ├── config.example.json          # Legacy published mode: 15 slots (5×3), per-slot bridges
+    ├── config.direct.example.json   # Default fresh install: 3 direct exits (IT/AT/CH)
+    ├── config.kernel.example.json   # Opt-in pooled kernel layout: 10 slots (5×2), leastLoad
+    ├── pia.py                       # Shared PIA API, WireGuard config, curl, atomic write & probe helpers
     ├── layout.py                    # Schema validation, slot expansion, Compose & Xray generators
     ├── kernel_forward.py            # Managed shared bridge + nftables (pia_gateway_kernel) DNAT/SNAT
     ├── direct_check.py              # Ephemeral ss-local (fd config) + :8888 HTTP dual-path prober
@@ -44,10 +39,10 @@ For step-by-step installation and operational procedures, see [lab/README.md](..
     ├── pia-ss-lab-forward.service   # Boot-time restoration of pia_gateway_kernel nftables rules
     ├── pia-ss-lab.service           # Oneshot health check & recovery service (gateway.py check)
     ├── pia-ss-lab.timer             # Polls every ~15s; actual checks gated by healthcheck.interval
-    ├── test_config.py               # Config validation, port conflict & sparse-slot tests
-    ├── test_direct.py               # Direct 3-exit & dual-probe regression tests
-    ├── test_kernel_forward.py       # Kernel forwarding rules & migration-guard tests
-    ├── test_lab.py                  # Controller, recovery, state & panel export tests
+    ├── test_config.py               # Config validation, port conflict, reconcile & rollback tests
+    ├── test_direct.py               # Direct 3-exit, kernel-only guard & dual-probe regression tests
+    ├── test_kernel_forward.py       # Kernel forwarding rules, sparse slots & foreign-table tests
+    ├── test_lab.py                  # Controller, recovery, state, metrics & panel export tests
     └── test_quality.py              # Pooled direct, roundRobin, flat SS & quality policy tests
 ```
 
@@ -55,7 +50,9 @@ For step-by-step installation and operational procedures, see [lab/README.md](..
 
 ---
 
-## 2. Traffic Flow & Deployment Modes
+## 2. Traffic Flow & Routing Modes
+
+All deployments use a single managed private Docker bridge (`pia-ss-lab_shared`, `enable_icc=false`), kernel `nftables` forwarding (`pia_gateway_kernel`), unpublished container ports, and dual-path health checks (private HTTP `:8888` + temporary `ss-local` over anonymous fd) with no auxiliary Xray process.
 
 ```text
 VLESS Client
@@ -68,23 +65,24 @@ PasarGuard / Xray (host network, inbound: VLESS_TCP_NOTLS_WIRE)
    ▼
 127.0.0.1:<ss_port>  (Shadowsocks, cipher from config.local.json)
    │
-   ├── [kernel mode]    nftables table `pia_gateway_kernel` (output DNAT + postrouting SNAT)
-   │                    over labeled external bridge `pia-ss-lab_shared` (enable_icc=false)
-   └── [published mode] Docker port publish 127.0.0.1:<ss_port>:8388/tcp on per-slot bridge
    ▼
-Gluetun container (qmcgaw/gluetun:v3.41.3, :8388 SS, optional :8888 HTTP proxy when direct=true)
+nftables table `pia_gateway_kernel` (output DNAT + postrouting SNAT)
+over labeled external bridge `pia-ss-lab_shared` (enable_icc=false, no published ports)
+   │
+   ▼
+Gluetun container (qmcgaw/gluetun:v3.41.3, :8388 SS, :8888 HTTP proxy)
    │
    ▼
 Kernel WireGuard (tun0, MTU 1280–1420, keepalive 25s, kill-switch FIREWALL=on) ──► PIA Exit
 ```
 
-### Mode Comparison
+### Routing Strategies (`routing.strategy`)
 
-| Mode | Template | Network & Forwarding | Health Probe Path | Xray Routing | Auxiliary Xray |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Kernel Direct** *(default fresh install)* | `config.direct.example.json` | Single shared bridge `pia-ss-lab_shared`, `enable_icc=false`, no published ports, `nftables` DNAT/SNAT | Dual check via private HTTP `:8888` + temporary `ss-local` (anonymous fd) | `routing.strategy: "direct"` (1 slot per country) | None |
-| **Kernel Pooled** *(opt-in)* | `config.kernel.example.json` or custom with `routing` | Same shared bridge + `nftables` (`pia_gateway_kernel`) | Temporary `ss-local` + HTTP `:8888` when `direct: true`; else `probe.json` | `leastLoad` (`burstObservatory`, 1m) or `roundRobin` (`observatory`, 10s concurrent) | None if `direct: true` |
-| **Legacy Published** | `config.example.json` | One Docker bridge and `docker-proxy` per slot (`127.0.0.1:<ss>:8388/tcp`) | Ephemeral Xray `probe.json` on `probe_port_start` | `leastLoad` (`burstObservatory`, 1m) | Ephemeral during checks |
+| Strategy | Template | Slots per Country | Xray Balancer / Observatory |
+| :--- | :--- | :--- | :--- |
+| **`direct`** *(default)* | `config.direct.example.json` | Exactly `1` | None; `balancer_port` routes straight to the slot outbound |
+| **`leastLoad`** | `config.kernel.example.json` | `1..99` (supports sparse `slots[]`) | `leastLoad` (`expected: min(2, len)`, `maxRTT: 2s`, `tolerance: 0.3`), `burstObservatory` (`1m`, `sampling: 4`), `fallbackTag: BLOCK` |
+| **`roundRobin`** | Custom `config.local.json` | `1..99` (supports sparse `slots[]`) | `roundRobin`, concurrent `observatory` (`10s`), `fallbackTag: BLOCK` |
 
 `kernel_forward.py` intentionally refuses to coexist with an unmanaged shared bridge or an existing custom `pia_lab_forward` table to avoid overwriting custom production forwarding rules.
 
@@ -104,6 +102,7 @@ Only `lab/config.local.json` is operator-managed; repository example files are n
 | `healthcheck.interval` | Integer `15..3600` (default `60`) | Minimum seconds between check cycles |
 | `healthcheck.failure_threshold` | Integer `1..100` (default `3`) | Consecutive failures before recovery |
 | `healthcheck.cooldown` | Integer `0..86400` (default `900`) | Seconds before retrying recovery after failure |
+| `network` | `{mode: "kernel", subnet, gateway, addresses}` | Required. `subnet` must be strict RFC1918 IPv4; `addresses` maps every enabled `pia-<cc>-<nn>` tag to a unique usable IP (excluding network, broadcast, and gateway) |
 | `countries[]` | Non-empty list; at least one `enabled: true` | See below |
 
 ### `countries[]` Entry Fields
@@ -117,7 +116,7 @@ Only `lab/config.local.json` is operator-managed; repository example files are n
 | `balancer_port` | Production port for the country (`1..65535`); direct port in `direct` mode |
 | `test_port_start` | Base port for per-slot direct/Guardian routes (`slot_port = start + (index - 1)`) |
 | `shadowsocks_port_start` | Base private loopback Shadowsocks port (`slot_port = start + (index - 1)`) |
-| `probe_port_start` | Base loopback transient probe port (`slot_port = start + (index - 1)`) |
+| `probe_port_start` | Base loopback transient `ss-local` checker port (`slot_port = start + (index - 1)`) |
 
 All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `probe` must be disjoint and within `1..65535`.
 
@@ -125,12 +124,11 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
 
 | Field | Values / Defaults | Behavior |
 | :--- | :--- | :--- |
-| `network` | Omit (legacy `published`) or `{mode: "kernel", subnet, gateway, addresses}` | `subnet` must be strict RFC1918 IPv4; `addresses` must map every enabled `pia-<cc>-<nn>` tag to a unique usable IP (excluding network, broadcast, and gateway) |
-| `direct` | Boolean (default `false`) | Requires `network.mode: "kernel"`; enables Gluetun HTTP proxy `:8888` and replaces auxiliary Xray checks with `ss-local` + HTTP dual probing |
-| `routing.strategy` | `"direct"`, `"roundRobin"`, `"leastLoad"` | Defaults to `"direct"` when `direct: true`, else `"leastLoad"` |
+| `direct` | `true` (default `true`) | Kept for config compatibility; `false` is rejected because auxiliary Xray probing has been removed |
+| `routing.strategy` | `"direct"` (default), `"roundRobin"`, `"leastLoad"` | Selects direct per-country egress vs pooled country balancer |
 | `routing.include_test_ports` | Boolean (default `true`) | When `false`, omits per-slot `test_port` rules from `panel.json` (still present in loopback `test.json`) |
 | `routing.shadowsocks_format` | `"legacy"` (default) or `"flat"` | `"legacy"` emits `settings.servers[]` (Xray `26.11.9`); `"flat"` emits fields directly under `settings` (Xray `26.12.22`) |
-| `interface_names` | Boolean (default `false`) | Experimental opt-in; requires `network.mode: "kernel"`. Renames host veth peers to `veth-<cc>-<nn>` |
+| `interface_names` | Boolean (default `false`) | Experimental opt-in; renames host veth peers to `veth-<cc>-<nn>` |
 | `quality` | Object (`enabled: false` by default) | Traffic-aware throughput, latency spike & jitter recovery; see Section 6 |
 
 #### `quality` Keys & Limits (`lab/quality.py`)
@@ -182,7 +180,7 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
 
 - **Concurrency & state:** all mutating `gateway.py` commands hold an exclusive `fcntl.flock` on `lab/runtime/lock`. The timer invokes `gateway.py check` (~15s polling); non-blocking lock acquisition prevents overlapping runs, and `runtime/last-check` enforces `healthcheck.interval`.
 - **Hard-failure recovery priority:** at most one due slot is recovered per check cycle (only after verifying direct Internet connectivity). Recovery order: restart container → wait for Docker `healthy` + probe → if still failing, register a new WireGuard key/endpoint on unused same-country candidates → roll back local `.env` if all candidates fail.
-- **Direct dual-path probing (`direct_check.py`):** for each checked slot, spawns a loopback-only `ss-local` reading JSON from an anonymous temp fd (`/proc/self/fd/<fd>`, never placing keys in argv or named files), tests HTTPS via both `http://<slot_ip>:8888` and `socks5h://127.0.0.1:<probe_port>`, and rejects status, IP, or country mismatches between the two paths.
+- **Dual-path probing (`direct_check.py`):** for each checked slot, spawns a loopback-only `ss-local` reading JSON from an anonymous temp fd (`/proc/self/fd/<fd>`, never placing keys in argv or named files), tests HTTPS via both `http://<slot_ip>:8888` and `socks5h://127.0.0.1:<probe_port>`, and rejects status, IP, or country mismatches between the two paths.
 - **Quality recovery (`quality.py`):** runs only when no hard failure is due and the resource guard (`MemAvailable >= min_available_mib`, idle CPU `>= 25%`) passes. Evaluates at most one oldest-due slot per cycle independently for RX and TX using `wg show tun0 transfer` counters (which already include the probe traffic) plus a Cloudflare direct control transfer only when counters look low. Rotation requires a verified healthy same-country peer, skips blacklisted endpoints, verifies candidate throughput/latency/country, and keeps a private rollback copy in `runtime/quality-rollback/`.
 - **Host veth naming (`interface_names.py`):** verifies container ID, PID, bridge ID, label, and peer `ifindex` before renaming. Saves Docker's original veth name under `runtime/interfaces/<tag>.json`, restores automatically on failure or before manager-controlled `up`/`restart`/`rm`/`down`, and refuses to adopt unmanaged links.
 - **Telemetry (`metrics.py`):** appends hourly JSONL files under `runtime/metrics/` with 72-hour retention covering host CPU/RAM, per-container CPU/RAM, WG RX/TX Mbps, handshake age, restart count, exit IP/country, endpoint, latency, recovery counts, and quality results. Nothing is sent off-host.
@@ -225,7 +223,7 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
 - `lab/.env` — literal `PIA_USER` and `PIA_PASS` (mode `0600`)
 - `lab/config.local.json` — active operator layout, private subnet and slot IPs
 - `lab/runtime/pia-<cc>-<nn>.env` — per-slot WireGuard private key, peer IP/endpoint & Shadowsocks password
-- `lab/runtime/panel.json`, `lab/runtime/pasarguard.json`, `lab/runtime/test.json`, `lab/runtime/probe.json` — contain Shadowsocks passwords (and template keys in `pasarguard.json`)
+- `lab/runtime/panel.json`, `lab/runtime/pasarguard.json`, `lab/runtime/test.json` — contain Shadowsocks passwords (and template keys in `pasarguard.json`)
 - `lab/runtime/quality-rollback/` — pre-rotation `.env` backups
 - `lab/runtime/metrics/` & `lab/runtime/interfaces/` — private telemetry and host veth ownership records
 
@@ -241,5 +239,5 @@ for script in *.sh; do bash -n "$script"; done
 ```
 
 GitHub Actions covers:
-- **`.github/workflows/lab.yml`**: unit tests, shell syntax, `gateway.py render`, `docker compose config -q`, pinned Xray download/verification, and `xray run -test` on `probe.json` and `test.json`.
+- **`.github/workflows/lab.yml`**: unit tests, shell syntax, default `config.direct.example.json` render, `docker compose config -q`, pinned Xray download/verification, and `xray run -test` on `test.json`.
 - **`.github/workflows/kernel-forward.yml`**: direct 3-slot render & `ss-local` startup smoke test, `nft -c` / apply / idempotency inside an isolated `unshare --net` namespace, pooled `roundRobin` render & Xray validation, explicit `flat` Shadowsocks schema validation on `Xray v26.12.22`, and a disposable Docker `interface_names` rename/restart/restore canary.

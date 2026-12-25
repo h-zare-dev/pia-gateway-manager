@@ -14,7 +14,7 @@ import preflight
 
 class ConfigTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = layout.load_config(layout.EXAMPLE)
+        self.cfg = layout.load_config(layout.ROOT/'config.kernel.example.json')
         self.row = self.cfg['countries'][0]
         self.addCleanup(g.configure,layout.load_config(layout.EXAMPLE))
 
@@ -22,11 +22,17 @@ class ConfigTests(unittest.TestCase):
         self.row.update(country='jp',replicas=2,balancer_port=8000,
                         test_port_start=8100,shadowsocks_port_start=8200,
                         probe_port_start=8300)
+        self.cfg['network']['addresses'].pop('pia-it-01')
+        self.cfg['network']['addresses'].pop('pia-it-02')
+        self.cfg['network']['addresses']['pia-jp-01']='192.168.253.11'
+        self.cfg['network']['addresses']['pia-jp-02']='192.168.253.12'
         self.cfg['countries'][1]['enabled']=False
+        for tag in ('pia-be-01','pia-be-02'):
+            self.cfg['network']['addresses'].pop(tag)
         items=layout.slots(self.cfg)
-        self.assertEqual(len(items),11)
+        self.assertEqual(len(items),8)
         self.assertEqual(items[1],layout.Slot('jp',2,8201,8101,8000,8301))
-        cfg=layout.export(items,{x.tag:'demo' for x in items})
+        cfg=layout.export(items,{x.tag:'demo' for x in items},strategy='leastLoad')
         self.assertEqual(cfg['routing']['balancers'][0]['tag'],'balancer-pia-jp')
 
     def test_collisions(self):
@@ -55,7 +61,8 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d)
             g.render(g.ALL,folder)
-            ss=json.loads((folder/'probe.json').read_text())['outbounds'][1]['settings']['servers'][0]
+            self.assertFalse((folder/'probe.json').exists())
+            ss=json.loads((folder/'test.json').read_text())['outbounds'][1]['settings']['servers'][0]
             service=g.model(g.ALL)['services'][g.ALL[0].tag]['environment']
             self.assertEqual(service['WIREGUARD_MTU'],'1380')
             self.assertEqual(service['WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL'],'37s')
@@ -71,34 +78,39 @@ class ConfigTests(unittest.TestCase):
 
     def test_ownership(self):
         s=layout.slots(self.cfg)[0]
-        with patch.object(preflight,'owners',return_value={s.ss:(layout.PROJECT,s.tag,'127.0.0.1')}),patch.object(preflight,'free',return_value=True):
+        with patch.object(preflight,'owners',return_value={s.ss:('other','svc','127.0.0.1')}),patch.object(preflight,'free',return_value=True):
+            with self.assertRaises(RuntimeError):preflight.check_ports([s],[s.tag])
+        with patch.object(preflight,'owners',return_value={}),patch.object(preflight,'free',return_value=True):
             preflight.check_ports([s],[s.tag])
-            with self.assertRaises(RuntimeError):preflight.check_ports([s],[])
 
     def test_reconcile(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(g,'D',Path(tmp)), \
              patch.object(g,'inventory',return_value={c['country']:50 for c in self.cfg['countries']}), \
-             patch.object(g,'check_ports'),patch.object(g,'validate'),patch.object(g,'dc') as dc:
+             patch.object(g,'check_ports'),patch.object(g,'validate'),patch.object(g,'dc') as dc, \
+             patch.object(g.kernel_forward,'ensure'):
             g.configure(self.cfg)
             g.render(g.ALL)
+            g.save(Path(tmp)/'applied.json',self.cfg)
             tags=[s.tag for s in g.ALL]
             old=g.env(g.ALL[0]).read_bytes()
-            self.row.update(replicas=2)
-            self.cfg['countries'][1].update(replicas=4)
+            self.row.update(replicas=1)
+            self.cfg['network']['addresses'].pop('pia-it-02')
+            self.cfg['countries'][1].update(replicas=3)
+            self.cfg['network']['addresses']['pia-be-03']='192.168.253.21'
             g.configure(self.cfg)
             with self.assertRaises(RuntimeError):g.reconcile(tags,'apply',False)
             dc.assert_not_called()
             g.reconcile(tags,'apply',True)
-            dc.assert_called_once_with('rm','-sf','pia-it-03')
+            dc.assert_called_once_with('rm','-sf','pia-it-02')
             self.assertEqual(old,g.env(g.ALL[0]).read_bytes())
-            self.assertNotIn('pia-it-03',tags)
-            self.assertNotIn('pia-be-04',tags)
-            self.assertTrue((Path(tmp)/'pia-be-04.env').exists())
+            self.assertNotIn('pia-it-02',tags)
+            self.assertNotIn('pia-be-03',tags)
+            self.assertTrue((Path(tmp)/'pia-be-03.env').exists())
 
     def test_no_recreate_for_panel_ports(self):
-        before=layout.compose(layout.slots(self.cfg))
+        before=layout.compose(layout.slots(self.cfg),network=self.cfg['network'])
         self.row['balancer_port']=5511
-        after=layout.compose(layout.slots(self.cfg))
+        after=layout.compose(layout.slots(self.cfg),network=self.cfg['network'])
         self.assertEqual(preflight.changes(before,after,list(before['services'])),([],[],[]))
 
     def test_existing_binary_reused(self):
@@ -129,16 +141,19 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(g,'D',Path(tmp)), \
              patch.object(g,'inventory',return_value={c['country']:50 for c in self.cfg['countries']}), \
              patch.object(g,'check_ports'),patch.object(g,'validate'),patch.object(g,'dc') as dc, \
-             patch.object(g,'checker') as checker,patch.object(g,'ready',return_value=False):
+             patch.object(g,'checker') as checker,patch.object(g,'ready',return_value=False), \
+             patch.object(g,'probe',return_value=10.0),patch.object(g.kernel_forward,'ensure'):
             checker.return_value.__enter__.return_value.poll.return_value=None
             g.configure(self.cfg)
             g.render(g.ALL)
+            g.save(Path(tmp)/'applied.json',self.cfg)
             first=g.ALL[0].tag
+            second=g.ALL[1].tag
             previous=(Path(tmp)/'compose.json').read_bytes()
-            self.row['shadowsocks_port_start']=49101
+            self.cfg['wireguard']['mtu']=1380
             g.configure(self.cfg)
             with self.assertRaisesRegex(RuntimeError,'failed health'):
-                g.reconcile([first],'apply',True)
+                g.reconcile([first,second],'apply',True)
             self.assertEqual(dc.call_count,2)
             self.assertEqual(dc.call_args,call('up','-d','--no-deps','--force-recreate',first))
             self.assertEqual((Path(tmp)/'compose.json').read_bytes(),previous)

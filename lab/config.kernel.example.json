@@ -74,5 +74,9 @@
       "pia-ch-01": "192.168.253.19",
       "pia-ch-02": "192.168.253.20"
     }
+  },
+  "direct": true,
+  "routing": {
+    "strategy": "leastLoad"
   }
 }

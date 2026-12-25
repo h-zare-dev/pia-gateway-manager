@@ -1,8 +1,8 @@
-# Installation and operations · 0.3.0 candidate
+# Installation and operations
 
-[Persian overview](../README.md) · [Architecture reference](../docs/architecture.md) · [Agent checklist](../AGENTS.md) · [Configuration](config.example.json)
+[Persian overview](../README.md) · [Architecture reference](../docs/architecture.md) · [Agent checklist](../AGENTS.md) · [Default config](config.direct.example.json) · [Pooled config](config.kernel.example.json)
 
-The lab runs one Gluetun container per slot. Each has an independent WireGuard registration and local Shadowsocks password. New installations use a shared bridge and unpublished Shadowsocks ports. Only the lab timer and optional test process run outside those containers. All instructions assume root, Linux and the lab/ working directory.
+The lab runs one Gluetun container per slot on a single labeled shared bridge (`pia-ss-lab_shared`) with kernel `nftables` forwarding (`pia_gateway_kernel`) and unpublished Shadowsocks ports. Each slot has an independent WireGuard registration and local Shadowsocks password. Only the lab timer and ephemeral `ss-local` check processes run outside those containers. All instructions assume root, Linux and the `lab/` working directory.
 
 ## Three direct exits
 
@@ -179,11 +179,11 @@ vmstat 1 6
 test -c /dev/net/tun
 ```
 
-Record the existing node, its health, panel connectivity and listeners. Check that the project name pia-ss-lab, systemd unit names and /opt/pia-ss-lab are free for a new installation. Kernel mode needs one unused private subnet; legacy published mode needs a bridge per slot. Check subnet overlap with private routes. Never replace existing resources. Docker creates normal bridge and firewall rules. A shared host has shared CPU and network limits.
+Record the existing node, its health, panel connectivity and listeners. Check that the project name pia-ss-lab, systemd unit names and /opt/pia-ss-lab are free for a new installation. Kernel forwarding needs one unused RFC1918 private subnet. Check subnet overlap with private routes. Never replace existing resources. Docker creates normal bridge and firewall rules. A shared host has shared CPU and network limits.
 
 ## Install
 
-Use a fresh directory. For a PR checkout, select the reviewed branch or commit explicitly and verify git rev-parse HEAD. The root pilot is unrelated.
+Use a fresh directory. For a PR checkout, select the reviewed branch or commit explicitly and verify git rev-parse HEAD.
 
 ```bash
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
@@ -266,7 +266,7 @@ python3 gateway.py status
 
 ## Profiles and Guardian
 
-runtime/ports.csv provides the mapping. Only older profiles use runtime/probe.json. runtime/test.json is a standalone **loopback-only SOCKS test**. It is not a public VLESS profile. Only run it when every test and balancer port is free. Example in two terminals:
+runtime/ports.csv provides the mapping. runtime/test.json is a standalone **loopback-only SOCKS test**. It is not a public VLESS profile. Only run it when every test and balancer port is free. Example in two terminals:
 
 ```bash
 ./xray run -c runtime/test.json
@@ -295,18 +295,15 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 - python3 gateway.py refresh pia-it-02 forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
 - python3 gateway.py report summarizes the rolling last 72 hours and lifetime recovery counts. Private hourly logs in runtime/metrics include CPU, memory, country observations, endpoint, latency, handshake age and estimated tunnel throughput. Availability is sample-based. Gaps are not uptime. No customer load means no capacity benchmark.
 - Check systemctl status pia-ss-lab.timer and journalctl -u pia-ss-lab.service -n 40. Redact network details before sharing. Missing endpoints, invalid credentials and occupied ports require correcting the specific cause. Never disable TLS verification.
-- Upgrade from 0.2.0: back up the old layout and runtime first. Translate any customized layout.json or LAB_MTU settings into config.local.json before installation. Stop only the lab timer and wait for its current job to finish. Review and update the checkout, rerun install.sh, review plan, then stage pending slots. If the installer stops on destructive changes, review and explicitly apply them before rerunning it. No changes to the root pilot are required.
+- Back up old runtime and local settings before updating. Stop only the lab timer and wait for its current job to finish. Review and update the checkout, rerun install.sh, review plan, then stage pending slots. If the installer stops on destructive changes, review and explicitly apply them before rerunning it.
 - To revert a configuration restore the prior local settings, plan, apply and stage. To remove the lab run bash uninstall.sh. Only lab units and the named Compose project are targeted. Local secrets, metrics and Xray remain on disk. Inspect any retired, unused project bridges separately. Do not prune Docker globally.
 
 
 ## Kernel forwarding
 
-For a fresh deployment use [config.direct.example.json](config.direct.example.json).
-The installer selects it only when no local configuration exists. Existing
-configurations without a network field retain the original published mode.
-Never overwrite a production config with either example.
+For a fresh deployment use [config.direct.example.json](config.direct.example.json) (3 direct exits) or copy [config.kernel.example.json](config.kernel.example.json) (10-slot pooled `leastLoad`). The installer selects `config.direct.example.json` only when no local configuration exists. Never overwrite a production config with either example.
 
-- network.mode: kernel (or omit the network field for legacy published mode).
+- network.mode: kernel (required).
 - network.subnet and gateway: an unused RFC1918 IPv4 subnet and usable gateway.
   Check all local and Docker routes before installing.
 - network.addresses: explicit unique private IP for every enabled slot, excluding

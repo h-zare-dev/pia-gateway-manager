@@ -20,8 +20,7 @@ import kernel_forward
 import direct_check
 import quality
 import interface_names
-sys.path.insert(0,str(ROOT.parent))
-import manager as pia
+import pia
 
 D = ROOT/'runtime'
 pia.ROOT = ROOT
@@ -29,7 +28,7 @@ run = pia.run
 read = pia.env_read
 write = pia.atomic
 XRAY = os.getenv('LAB_XRAY',str(ROOT/'xray'))
-SETTINGS = load_config(ROOT/"config.example.json")
+SETTINGS = load_config(ROOT/"config.direct.example.json")
 ALL = slots(SETTINGS)
 
 
@@ -54,13 +53,9 @@ def env(s):
     return D/(s.tag+'.env')
 
 
-def direct():
-    return SETTINGS.get('direct',False)
-
-
 def model(items):
     return compose(items,**SETTINGS['wireguard'],cipher=SETTINGS['shadowsocks']['cipher'],
-                   network=network_settings(SETTINGS,items),direct=direct())
+                   network=network_settings(SETTINGS,items))
 
 
 def render(items,folder=None):
@@ -71,9 +66,9 @@ def render(items,folder=None):
             write((folder/env(s).name),'SHADOWSOCKS_PASSWORD='+secrets.token_hex(24)+'\n')
         passwords[s.tag]=read((folder/env(s).name))['SHADOWSOCKS_PASSWORD']
     save(folder/'compose.json',model(items))
-    for mode in (('test','panel') if direct() else ('test','panel','probe')):
+    for mode in ('test','panel'):
         save(folder/(mode+'.json'),export(items,passwords,mode,
-            SETTINGS['shadowsocks']['cipher'],direct=direct(),strategy=routing_settings(SETTINGS),
+            SETTINGS['shadowsocks']['cipher'],strategy=routing_settings(SETTINGS),
             panel_tests=(SETTINGS.get('routing') or {}).get('include_test_ports',True),
             ss_format=(SETTINGS.get('routing') or {}).get('shadowsocks_format','legacy')))
     write(folder/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
@@ -82,37 +77,17 @@ def render(items,folder=None):
 
 def validate(folder=D):
     dc('config','-q',folder=folder)
-    for name in (('test',) if direct() else ('test','probe')):
-        run([XRAY,'run','-test','-c',str(folder/(name+'.json'))])
+    run([XRAY,'run','-test','-c',str(folder/'test.json')])
 
 
 @contextlib.contextmanager
 def checker(folder=D, selected=None):
-    if direct():
-        with direct_check.clients(selected or ALL,folder,SETTINGS['shadowsocks']['cipher'],read) as clients:
-            yield clients
-        return
-    with sp.Popen([XRAY,'run','-c',str(folder/'probe.json')],stdout=sp.DEVNULL,
-                  stderr=sp.DEVNULL) as child:
-        try:
-            time.sleep(.6)
-            if child.poll() is not None:
-                raise RuntimeError('probe bind failed')
-            yield child
-        finally:
-            child.terminate()
-            try:
-                child.wait(4)
-            except sp.TimeoutExpired:
-                child.kill()
+    with direct_check.clients(selected or ALL,folder,SETTINGS['shadowsocks']['cipher'],read) as clients:
+        yield clients
 
 
 def fetch(s,url):
-    if direct():
-        return direct_check.fetch(s,SETTINGS['network']['addresses'][s.tag],url)
-    return run(['curl','-q','-fsS','--noproxy','','--socks5-hostname',
-        '127.0.0.1:'+str(s.probe),'--connect-timeout','4','--max-time','7',
-        '-w','\n%{http_code}',url],timeout=9).decode().rsplit('\n',1)
+    return direct_check.fetch(s,SETTINGS['network']['addresses'][s.tag],url)
 
 
 def probe(s):
@@ -416,20 +391,17 @@ def reconcile(tags, action, confirm):
         raise RuntimeError('Missing prior Compose state. Restore runtime backup.')
     prior=load_config(D/'applied.json') if (D/'applied.json').exists() else None
     net=network_settings(SETTINGS,ALL)
-    previous_net=network_settings(prior,slots(prior)) if prior else {'mode':'published'}
     if tags:
-        if prior is None and net['mode']=='kernel':
+        if prior is None:
             raise RuntimeError('active deployment lacks applied state')
-        if net['mode']!=previous_net['mode']:
-            raise RuntimeError('live network mode migration requires a separately reviewed rollout')
-        if net['mode']=='kernel':
-            if any(net[k]!=previous_net[k] for k in ('subnet','gateway')):
-                raise RuntimeError('live subnet changes require a separate migration')
-            old_slots={s.tag:s for s in slots(prior)}
-            for s in ALL:
-                if s.tag in tags and (s.ss!=old_slots[s.tag].ss or
-                   net['addresses'][s.tag]!=previous_net['addresses'][s.tag]):
-                    raise RuntimeError('retain active kernel slot IP and SS port')
+        previous_net=network_settings(prior,slots(prior))
+        if any(net[k]!=previous_net[k] for k in ('subnet','gateway')):
+            raise RuntimeError('live subnet changes require a separate migration')
+        old_slots={s.tag:s for s in slots(prior)}
+        for s in ALL:
+            if s.tag in tags and (s.ss!=old_slots[s.tag].ss or
+               net['addresses'][s.tag]!=previous_net['addresses'][s.tag]):
+                raise RuntimeError('retain active kernel slot IP and SS port')
     new = model(ALL)
     removed, changed, added = changes(old,new,tags)
     print('Retire:',removed,'Recreate:',changed,'Pending enrollment:',added)
@@ -456,25 +428,23 @@ def reconcile(tags, action, confirm):
         # Keep the previous manifest for rollback during rolling updates.
         attempted=[]
         try:
-            if net['mode']=='kernel':
-                kernel_forward.ensure(SETTINGS,ALL,create=True)
+            kernel_forward.ensure(SETTINGS,ALL,create=True)
             if changed:
                 with checker(tmp) as child:
                     for tag in changed:
                         if child.poll() is not None:
                             raise RuntimeError('candidate probe exited')
-                        if net['mode']=='kernel':
-                            slot=next(s for s in ALL if s.tag==tag)
-                            peers=[s for s in ALL if s.cc==slot.cc and s.tag!=tag and s.tag in tags]
-                            if not peers or not any(probe(s) is not None for s in peers):
-                                raise RuntimeError('no verified healthy peer: '+tag)
+                        slot=next(s for s in ALL if s.tag==tag)
+                        peers=[s for s in ALL if s.cc==slot.cc and s.tag!=tag and s.tag in tags]
+                        if not peers or not any(probe(s) is not None for s in peers):
+                            raise RuntimeError('no verified healthy peer: '+tag)
                         attempted.append(tag)
                         dc('up','-d','--no-deps','--force-recreate',tag,folder=tmp)
                         if not ready(next(s for s in ALL if s.tag==tag)):
                             raise RuntimeError('failed health check: '+tag)
                         name_slot(next(s for s in ALL if s.tag==tag))
         except Exception:
-            if net['mode']=='kernel' and prior and previous_net['mode']=='kernel':
+            if prior:
                 kernel_forward.ensure(prior,slots(prior))
             for tag in reversed(attempted):
                 dc('up','-d','--no-deps','--force-recreate',tag)
@@ -486,8 +456,7 @@ def reconcile(tags, action, confirm):
         for p in tmp.iterdir():
             if not p.is_symlink():
                 p.replace(D/p.name)
-        if direct():
-            (D/'probe.json').unlink(missing_ok=True)
+        (D/'probe.json').unlink(missing_ok=True)
         save(D/'applied.json',SETTINGS)
         (D/'pasarguard.json').unlink(missing_ok=True)
     print('Configuration applied. Enroll pending slots using stage.sh.')
@@ -529,9 +498,7 @@ def execute(args,parser):
         if (D/'compose.json').exists():
             dc('down')
         if applied.exists():
-            old_cfg=load_config(applied)
-            if network_settings(old_cfg,slots(old_cfg))['mode']=='kernel':
-                kernel_forward.remove()
+            kernel_forward.remove()
         save(active,[])
         return 0
     if action=='report':
@@ -571,8 +538,7 @@ def execute(args,parser):
     if action=='forward':
         kernel_forward.ensure(SETTINGS,ALL)
         return 0
-    if network_settings(SETTINGS,ALL)['mode']=='kernel':
-        kernel_forward.ensure(SETTINGS,ALL)
+    kernel_forward.ensure(SETTINGS,ALL)
     known={s.tag:s for s in ALL}
     if set(tags+args.tags)-known.keys():
         parser.error('unknown or removed slot')

@@ -1,8 +1,8 @@
-# PIA Gateway Manager · v0.3.0 candidate
+# PIA Gateway Manager
 
-[Architecture reference](docs/architecture.md) · [Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Optimized example](lab/config.direct.example.json) · [Legacy published mode](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
+[Architecture reference](docs/architecture.md) · [Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Direct 3-exit example](lab/config.direct.example.json) · [Pooled 10-slot example](lab/config.kernel.example.json)
 
-مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. نسخهٔ جدید در پوشهٔ **lab/** قرار دارد. سرویس‌های نسخهٔ اولیه در ریشهٔ مخزن مستقل مانده‌اند.
+مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. پروژه به‌صورت یکپارچه در پوشهٔ **lab/** قرار دارد و از یک Bridge خصوصی مشترک با فورواردینگ کرنل (`nftables`) و بررسی دوتایی بدون Xray کمکی استفاده می‌کند.
 
 **وضعیت نسخه** — آزمایشی، فقط TCP. تست‌های خودکار ساختار تنظیمات و رفتار کنترل‌کننده را بررسی می‌کنند. عملکرد واقعی، پایداری، مصرف CPU و حفظ کشور خروجی باید روی سرور مقصد اندازه‌گیری شوند.
 
@@ -68,7 +68,8 @@ bash stage.sh
 
 | مسیر | نقش |
 | :--- | :--- |
-| `lab/layout.py` | اعتبارسنجی تنظیمات و تولید Compose و خروجی‌های Xray (`test`، `probe`، `panel`) |
+| `lab/pia.py` | توابع مشترک API سرویس PIA، تولید کلید/کانفیگ WireGuard، نوشتن اتمیک فایل و تست مستقیم اینترنت |
+| `lab/layout.py` | اعتبارسنجی تنظیمات و تولید Compose و خروجی‌های Xray (`test`، `panel`) |
 | `lab/kernel_forward.py` | مدیریت Bridge اختصاصی `pia-ss-lab_shared` (`enable_icc=false`) و جدول `nftables` (`pia_gateway_kernel`) |
 | `lab/direct_check.py` | بررسی هم‌زمان HTTP خصوصی (`:8888`) و `ss-local` موقت (بدون Xray کمکی) |
 | `lab/gateway.py` | کنترلر اصلی (`plan`، `apply`، `start`، `status`، `check`، `refresh`، `report`، `forward` و مدیریت veth) |
@@ -79,15 +80,13 @@ bash stage.sh
 | `lab/preflight.py` / `bootstrap.py` | بررسی تداخل پورت‌ها، محاسبهٔ تفاوت سرویس‌ها و نصب Xray پین‌شده با چک SHA-256 |
 | `lab/install.sh` / `stage.sh` / `uninstall.sh` | نصب، فعال‌سازی مرحله‌ای با گارد منابع نود `node` و حذف تمیز سرویس‌ها |
 | `lab/pia-ss-lab*.{service,timer}` | بازیابی قوانین `nftables` هنگام بوت و اجرای دوره‌ای بررسی سلامت |
-| `compose.yaml` و `manager.py` | پایلوت اولیهٔ مستقل (`v0.1`؛ فقط توابع کمکی PIA/crypto/probe آن در `lab/` ایمپورت می‌شوند) |
 
 ## حالت‌های کانفیگ و سازگاری Xray
 
 | قالب نمونه | شبکه و فورواردینگ | مسیریابی Xray | Xray کمکی |
 | :--- | :--- | :--- | :--- |
 | `lab/config.direct.example.json` *(پیش‌فرض نصب تازه)* | Bridge مشترک + `nftables` (`3` تونل مستقیم) | `direct` (۱ اسلات به‌ازای هر کشور) | ندارد |
-| `lab/config.kernel.example.json` *(اختیاری)* | Bridge مشترک + `nftables` (`10` اسلات، `5×2`) | `leastLoad` یا `roundRobin` | فقط در صورت `direct: false` |
-| `lab/config.example.json` *(قدیمی)* | Bridge و `docker-proxy` جدا به‌ازای هر اسلات (`15` اسلات، `5×3`) | `leastLoad` | موقت در زمان تست |
+| `lab/config.kernel.example.json` *(اختیاری)* | Bridge مشترک + `nftables` (`10` اسلات، `5×2`) | `leastLoad` یا `roundRobin` | ندارد |
 
 - **اسلات‌های غیرمتوالی:** از طریق آرایهٔ اختیاری `countries[].slots` می‌توان اندیس‌های پراکنده (مثل `[2, 3]`) را بدون تغییر نام سرویس یا چرخش کلید حفظ کرد. فرمول پورت هر اسلات: `start + (index - 1)`.
 - **سازگاری فرمت Shadowsocks در Xray:** کلید `routing.shadowsocks_format` مقدار `legacy` (`settings.servers` برای `Xray 26.11.9`) یا `flat` (فیلدهای مستقیم زیر `settings` برای `Xray 26.12.22`) را می‌پذیرد.
@@ -111,4 +110,4 @@ python3 -m unittest -v
 for script in *.sh; do bash -n "$script"; done
 ```
 
-CI also checks generated Compose and standalone Xray configurations. Review [AGENTS.md](AGENTS.md) before deploying. The original root-level compose.yaml and manager.py remain the legacy pilot.
+CI also checks generated Compose and standalone Xray configurations. Review [AGENTS.md](AGENTS.md) before deploying.

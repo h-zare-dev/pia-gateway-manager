@@ -1,7 +1,0 @@
-[Unit]
-Description=PIA pilot network checks
-[Timer]
-OnBootSec=90s
-OnUnitInactiveSec=60s
-[Install]
-WantedBy=timers.target

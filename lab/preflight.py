@@ -2,7 +2,6 @@
 import json
 import socket
 import subprocess
-from layout import PROJECT
 
 
 def owners():
@@ -38,8 +37,6 @@ def check_ports(items, active):
     for s in items:
         public.update((s.test,s.balance))
         for port in (s.ss,s.probe):
-            if port==s.ss and s.tag in active and bound.get(port)==(PROJECT,s.tag,'127.0.0.1'):
-                continue
             if port in bound or not free(port):
                 issues.append(port)
     busy = sorted(p for p in public if p in bound or not free(p))

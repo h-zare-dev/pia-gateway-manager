@@ -40,14 +40,19 @@ class DirectProfile(unittest.TestCase):
             self.assertEqual(service['environment']['HTTPPROXY'],'on')
 
     def test_invalid_profiles(self):
-        for v in ['yes',1,None]:
+        for v in ['yes',1,None,False]:
             with self.assertRaises(ValueError):
                 layout.slots(dict(self.cfg,direct=v))
         other = layout.load_config(layout.ROOT/'config.kernel.example.json')
+        other.pop('routing')
         with self.assertRaises(ValueError):
-            layout.slots(dict(other,direct=True))
+            layout.slots(other)
         with self.assertRaises(ValueError):
             layout.slots(dict(self.cfg,network={'mode':'published'}))
+        without_net = dict(self.cfg)
+        without_net.pop('network')
+        with self.assertRaises(ValueError):
+            layout.slots(without_net)
 
     def test_both_probes_required(self):
         with patch.object(direct_check,'request',side_effect=[('','204'),('','204')]) as req:
