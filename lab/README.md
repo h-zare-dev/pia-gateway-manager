@@ -1,6 +1,6 @@
 # Installation and operations · 0.3.0 candidate
 
-[Persian overview](../README.md) · [Agent checklist](../AGENTS.md) · [Configuration](config.example.json)
+[Persian overview](../README.md) · [Architecture reference](../docs/architecture.md) · [Agent checklist](../AGENTS.md) · [Configuration](config.example.json)
 
 The lab runs one Gluetun container per slot. Each has an independent WireGuard registration and local Shadowsocks password. New installations use a shared bridge and unpublished Shadowsocks ports. Only the lab timer and optional test process run outside those containers. All instructions assume root, Linux and the lab/ working directory.
 
@@ -86,6 +86,11 @@ concurrent Observatory and a BLOCK fallback. Test ports stay loopback-only
 in the offline test profile when include_test_ports is false. Panel imports
 remain an operator action. Selection is per connection, not byte-perfect
 balancing, and a live TCP connection is not migrated to another exit.
+
+> Note: for `roundRobin` exports, `layout.py` currently emits `observatory.probeUrl`
+> (lowercase `rl`). Xray's Go JSON decoder accepts it case-insensitively, whereas
+> strict JSON validators or panel UIs (such as PasarGuard imports) may expect
+> `"probeURL"`; verify the key casing before importing.
 
 Quality recovery shares the existing serialized timer and lock. Hard failures
 retain priority. Only one selected slot is evaluated for throughput per cycle;
@@ -286,6 +291,7 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 ## Recovery, reporting and rollback
 
 - python3 gateway.py check is interval-gated. The manager tests HTTPS 204 over each real SS path, checks direct Internet before recovery, and attempts one due slot per cycle. It restarts that slot first, then tries registration and unused candidates. A single failed health check does not imply key expiry.
+- Additional management subcommands: `forward` (verify/restore managed bridge and `pia_gateway_kernel` nftables rules), `interfaces [tag...]` (list host veth names), `name-interfaces <tag...>` (apply opt-in `veth-<cc>-<nn>` naming), `restore-interfaces <tag...>` (restore original Docker veth names), and `remove` (tear down project containers and managed forwarding). See [docs/architecture.md](../docs/architecture.md#7-cli-reference-run-as-root-from-lab) for the full CLI and schema reference.
 - python3 gateway.py refresh pia-it-02 forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
 - python3 gateway.py report summarizes the rolling last 72 hours and lifetime recovery counts. Private hourly logs in runtime/metrics include CPU, memory, country observations, endpoint, latency, handshake age and estimated tunnel throughput. Availability is sample-based. Gaps are not uptime. No customer load means no capacity benchmark.
 - Check systemctl status pia-ss-lab.timer and journalctl -u pia-ss-lab.service -n 40. Redact network details before sharing. Missing endpoints, invalid credentials and occupied ports require correcting the specific cause. Never disable TLS verification.

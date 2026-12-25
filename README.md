@@ -1,6 +1,6 @@
 # PIA Gateway Manager · v0.3.0 candidate
 
-[Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Optimized example](lab/config.direct.example.json) · [Legacy published mode](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
+[Architecture reference](docs/architecture.md) · [Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Optimized example](lab/config.direct.example.json) · [Legacy published mode](lab/config.example.json) · [Legacy pilot](docs/legacy-pilot.md)
 
 مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. نسخهٔ جدید در پوشهٔ **lab/** قرار دارد. سرویس‌های نسخهٔ اولیه در ریشهٔ مخزن مستقل مانده‌اند.
 
@@ -61,6 +61,39 @@ bash stage.sh
 ```
 
 اگر plan حذف یا بازسازی نشان داد، قبل از تأیید، بخش [مدیریت تغییرات](lab/README.md#changes) را بخوانید. تغییر تعداد یک کشور به بازسازی همهٔ کانتینرها نیاز ندارد. تغییر سراسری رمزنگاری یا MTU روی همهٔ تونل‌ها اثر می‌گذارد.
+
+## ساختار مخزن و ماژول‌ها
+
+مرجع کامل معماری، اسکیمای `config.local.json`، فرمول پورت‌ها و دستورات CLI در [docs/architecture.md](docs/architecture.md) قرار دارد.
+
+| مسیر | نقش |
+| :--- | :--- |
+| `lab/layout.py` | اعتبارسنجی تنظیمات و تولید Compose و خروجی‌های Xray (`test`، `probe`، `panel`) |
+| `lab/kernel_forward.py` | مدیریت Bridge اختصاصی `pia-ss-lab_shared` (`enable_icc=false`) و جدول `nftables` (`pia_gateway_kernel`) |
+| `lab/direct_check.py` | بررسی هم‌زمان HTTP خصوصی (`:8888`) و `ss-local` موقت (بدون Xray کمکی) |
+| `lab/gateway.py` | کنترلر اصلی (`plan`، `apply`، `start`، `status`، `check`، `refresh`، `report`، `forward` و مدیریت veth) |
+| `lab/quality.py` | پایش اختیاری سرعت RX/TX، لتنسی/جیتر نسبی، blacklist و چرخش خودکار endpoint |
+| `lab/interface_names.py` | نام‌گذاری آزمایشی و اختیاری `veth-<cc>-<nn>` روی میزبان با بازگردانی امن |
+| `lab/panel_profile.py` | تولید فایل آفلاین `runtime/pasarguard.json` از روی تمپلیت رمزنگاری‌شده‌ی `VLESS_TCP_NOTLS_WIRE` |
+| `lab/metrics.py` | ثبت ساعتی متریک‌ها تا ۷۲ ساعت در `runtime/metrics/` و خلاصه‌سازی با `report` |
+| `lab/preflight.py` / `bootstrap.py` | بررسی تداخل پورت‌ها، محاسبهٔ تفاوت سرویس‌ها و نصب Xray پین‌شده با چک SHA-256 |
+| `lab/install.sh` / `stage.sh` / `uninstall.sh` | نصب، فعال‌سازی مرحله‌ای با گارد منابع نود `node` و حذف تمیز سرویس‌ها |
+| `lab/pia-ss-lab*.{service,timer}` | بازیابی قوانین `nftables` هنگام بوت و اجرای دوره‌ای بررسی سلامت |
+| `compose.yaml` و `manager.py` | پایلوت اولیهٔ مستقل (`v0.1`؛ فقط توابع کمکی PIA/crypto/probe آن در `lab/` ایمپورت می‌شوند) |
+
+## حالت‌های کانفیگ و سازگاری Xray
+
+| قالب نمونه | شبکه و فورواردینگ | مسیریابی Xray | Xray کمکی |
+| :--- | :--- | :--- | :--- |
+| `lab/config.direct.example.json` *(پیش‌فرض نصب تازه)* | Bridge مشترک + `nftables` (`3` تونل مستقیم) | `direct` (۱ اسلات به‌ازای هر کشور) | ندارد |
+| `lab/config.kernel.example.json` *(اختیاری)* | Bridge مشترک + `nftables` (`10` اسلات، `5×2`) | `leastLoad` یا `roundRobin` | فقط در صورت `direct: false` |
+| `lab/config.example.json` *(قدیمی)* | Bridge و `docker-proxy` جدا به‌ازای هر اسلات (`15` اسلات، `5×3`) | `leastLoad` | موقت در زمان تست |
+
+- **اسلات‌های غیرمتوالی:** از طریق آرایهٔ اختیاری `countries[].slots` می‌توان اندیس‌های پراکنده (مثل `[2, 3]`) را بدون تغییر نام سرویس یا چرخش کلید حفظ کرد. فرمول پورت هر اسلات: `start + (index - 1)`.
+- **سازگاری فرمت Shadowsocks در Xray:** کلید `routing.shadowsocks_format` مقدار `legacy` (`settings.servers` برای `Xray 26.11.9`) یا `flat` (فیلدهای مستقیم زیر `settings` برای `Xray 26.12.22`) را می‌پذیرد.
+- **نکته‌ی `observatory` برای ایمپورت در پاسارگاد:** در حالت `roundRobin`، `layout.py` فعلاً کلید `probeUrl` (با `rl` کوچک) تولید می‌کند؛ در صورت نیاز به اعتبارسنج سخت‌گیر در پنل پاسارگاد، کلید را قبل از ایمپورت به `probeURL` بررسی کنید.
+- **پورت‌های تست هر اسلات (Guardian):** با `routing.include_test_ports` تعیین می‌شود که پورت‌های مستقیم `test_port` در `panel.json` نیز خروجی داده شوند یا فقط در `test.json` لوپ‌بک بمانند.
+- **مرزهای میزبان:** تنظیمات بافرهای TCP کرنل، `tcp_notsent_lowat`، تنظیمات حافظهٔ Go در Xray و ایمپورت دستی پروفایل در پاسارگاد بر عهدهٔ اپراتور/Ansible است و توسط این مخزن تغییر نمی‌کند.
 
 ## حفاظت از اطلاعات
 

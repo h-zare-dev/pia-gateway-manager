@@ -8,11 +8,13 @@ The operator supplies the target host, SSH identity and deployment authorization
 
 ## Files and state
 
+- Full module map, configuration schema, naming/port conventions, Xray schema compatibility and CLI reference live in docs/architecture.md.
 - lab/config.example.json is public. lab/config.local.json is the operator's desired state. Keep it across upgrades. Do not overwrite or auto-commit it.
 - lab/layout.py validates settings and generates the Compose and Xray models. lab/preflight.py checks ports and computes service differences.
 - lab/gateway.py runs from lab/. The timer uses runtime/applied.json. runtime/active.json lists enrolled tags. A pending slot has configuration but no guaranteed connection. Never hand-edit runtime state.
 - lab/bootstrap.py installs a private executable. Prefer a trusted version matching the node. Never execute commands in the node container to change it.
 - lab/metrics.py reads telemetry. lab/panel_profile.py produces a sensitive offline profile. No code imports a panel profile.
+- Note for `roundRobin` exports: `lab/layout.py` currently emits `observatory.probeUrl` (lowercase `rl`); verify whether the target PasarGuard importer requires `"probeURL"` before manual import.
 - Never print .env, full Docker inspect or compose config output, runtime JSON, private keys, passwords, tokens or subscription links. Use docker compose config -q. Do not use shell tracing. Let the operator supply credentials in a private terminal or a protected file.
 
 ## Deployment checklist
