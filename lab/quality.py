@@ -8,11 +8,12 @@ import subprocess as sp
 import time
 
 # Conservative defaults; throughput targets are operator input, not guarantees.
-DEFAULTS = dict(enabled=False, download_mbps=150, upload_mbps=30,
+DEFAULTS = dict(enabled=False, download_mbps=150, upload_mbps=45,
                 download_bytes=20_000_000, upload_bytes=5_000_000,
-                interval=3600, retry_interval=120, failures=2, cooldown=1800,
-                blacklist_seconds=21600, latency_factor=3, jitter_ms=60,
+                interval=7200, retry_interval=900, failures=3, cooldown=7200,
+                blacklist_seconds=21600, latency_factor=3, jitter_ms=120,
                 latency_floor_ms=200, timeout=30, min_available_mib=2048)
+OVERRIDE_KEYS = {'download_mbps', 'upload_mbps', 'latency_floor_ms', 'jitter_ms'}
 LIMITS = dict(download_mbps=(1,10000), upload_mbps=(1,10000),
               download_bytes=(100_000,100_000_000), upload_bytes=(100_000,25_000_000),
               interval=(60,86400), retry_interval=(30,3600), failures=(2,10),
@@ -21,39 +22,55 @@ LIMITS = dict(download_mbps=(1,10000), upload_mbps=(1,10000),
               latency_floor_ms=(50,5000), timeout=(5,60), min_available_mib=(256,65536))
 
 
+def _validate_override_map(mapping, allowed_keys, label):
+    if not isinstance(mapping, dict):
+        raise ValueError(f'quality.{label} must be a mapping')
+    for key, override in mapping.items():
+        if key not in allowed_keys or not isinstance(override, dict) or set(override) - OVERRIDE_KEYS:
+            raise ValueError(f'invalid quality {label} override')
+        for k, v in override.items():
+            a, b = LIMITS[k]
+            if type(v) is not int or not a <= v <= b:
+                raise ValueError(f'invalid quality {label} threshold')
+
+
 def settings(spec):
-    value=spec.get('quality',{})
-    if not isinstance(value,dict) or set(value)-set(DEFAULTS)-{'countries'}:
+    value = spec.get('quality', {})
+    if not isinstance(value, dict) or set(value) - set(DEFAULTS) - {'countries', 'slots'}:
         raise ValueError('invalid quality settings')
-    base=DEFAULTS | {k:v for k,v in value.items() if k!='countries'}
+    base = DEFAULTS | {k: v for k, v in value.items() if k not in ('countries', 'slots')}
     if type(base['enabled']) is not bool:
         raise ValueError('quality.enabled must be boolean')
-    for key,(a,b) in LIMITS.items():
-        if type(base[key]) is not int or not a<=base[key]<=b:
-            raise ValueError('invalid quality.'+key)
-    if base['retry_interval']>base['interval']:
+    for key, (a, b) in LIMITS.items():
+        if type(base[key]) is not int or not a <= base[key] <= b:
+            raise ValueError('invalid quality.' + key)
+    if base['retry_interval'] > base['interval']:
         raise ValueError('quality retry interval exceeds normal interval')
-    overrides=value.get('countries',{})
-    if not isinstance(overrides,dict):
-        raise ValueError('quality.countries must be a mapping')
-    rows=spec.get('countries',[])
-    if not isinstance(rows,list):
+    rows = spec.get('countries', [])
+    if not isinstance(rows, list):
         raise ValueError('countries must be a list')
-    valid={r['country'].lower() for r in rows if isinstance(r,dict)
-           and isinstance(r.get('country'),str)}
-    for cc,override in overrides.items():
-        if cc not in valid or not isinstance(override,dict) or set(override)-{
-                'download_mbps','upload_mbps','latency_floor_ms','jitter_ms'}:
-            raise ValueError('invalid quality country override')
-        for k,v in override.items():
-            a,b=LIMITS[k]
-            if type(v) is not int or not a<=v<=b:
-                raise ValueError('invalid quality country threshold')
-    return base | {'countries':overrides}
+    valid_countries = set()
+    valid_slots = set()
+    for r in rows:
+        if isinstance(r, dict) and isinstance(r.get('country'), str):
+            cc = r['country'].lower()
+            valid_countries.add(cc)
+            if r.get('enabled', True) and type(r.get('replicas')) is int:
+                indices = r.get('slots', list(range(1, r['replicas'] + 1)))
+                if isinstance(indices, list):
+                    valid_slots.update(f'pia-{cc}-{n:02}' for n in indices if type(n) is int)
+    overrides = value.get('countries', {})
+    slot_overrides = value.get('slots', {})
+    _validate_override_map(overrides, valid_countries, 'countries')
+    _validate_override_map(slot_overrides, valid_slots, 'slots')
+    return base | {'countries': overrides, 'slots': slot_overrides}
 
 
-def policy(config,slot):
-    return config | config['countries'].get(slot.cc,{})
+def policy(config, slot):
+    """Precedence: slot override -> country override -> global defaults."""
+    return (config
+            | config.get('countries', {}).get(slot.cc, {})
+            | config.get('slots', {}).get(slot.tag, {}))
 
 
 def enough_resources(config):
@@ -150,14 +167,15 @@ def verdict(m,control,minimum):
 
 
 def observe(st,ms,cfg,now):
-    """Lightweight relative latency/jitter trigger; never mistake US-like RTT for failure."""
+    """Lightweight relative latency/jitter trigger; never mistake high-RTT links for failure."""
     q=st.setdefault('quality',{})
     previous=q.get('latencies',[])
     if ms is None:
         return False
     baseline=statistics.median(previous[-20:]) if len(previous)>=5 else None
     spike=baseline is not None and ms>max(cfg['latency_floor_ms'],baseline*cfg['latency_factor'])
-    jitter=len(previous)>=5 and abs(ms-previous[-1])>cfg['jitter_ms']
+    delta=abs(ms-previous[-1]) if previous else 0
+    jitter=baseline is not None and delta>cfg['jitter_ms'] and delta>baseline*0.25
     q['latencies']=(previous+[ms])[-20:]
     q['latency_bad']=q.get('latency_bad',0)+1 if spike or jitter else 0
     return q['latency_bad']>=cfg['failures']
@@ -174,8 +192,17 @@ def record(st,results,cfg,now):
     bad=any(v['verdict']=='bad' for v in results.values())
     unknown=any(v['verdict'] in ('unknown','shared_or_unknown') for v in results.values())
     q['bad_streak']=q.get('bad_streak',0)+1 if bad and not unknown else 0
+    if not bad and not unknown:
+        q['fail_rotations']=0
     q['next_test']=now+(cfg['retry_interval'] if bad or unknown else cfg['interval'])
     return q['bad_streak']>=cfg['failures'] and now>=q.get('rotate_after',0)
+
+
+def next_cooldown(st,cfg):
+    """Exponential backoff after consecutive failed/rolled-back rotations, capped at 24h."""
+    q=st.setdefault('quality',{})
+    streak=q.get('fail_rotations',0)
+    return min(86400, cfg['cooldown'] * (2 ** min(max(streak - 1, 0), 4)))
 
 
 def blacklist(st,now):

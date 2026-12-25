@@ -14,6 +14,7 @@ import sys
 import kernel_forward
 from layout import CIPHERS, LOCAL, METHOD, ROOT, routing_settings, slots
 import pia
+import preflight
 import quality
 
 SCHEMA_TEMPLATE = {
@@ -45,7 +46,33 @@ SCHEMA_TEMPLATE = {
         'shadowsocks_format': 'legacy | flat',
     },
     'interface_names': False,
-    'quality': {'enabled': False},
+    'quality': {
+        'enabled': False,
+        'download_mbps': quality.DEFAULTS['download_mbps'],
+        'upload_mbps': quality.DEFAULTS['upload_mbps'],
+        'interval': quality.DEFAULTS['interval'],
+        'retry_interval': quality.DEFAULTS['retry_interval'],
+        'failures': quality.DEFAULTS['failures'],
+        'cooldown': quality.DEFAULTS['cooldown'],
+        'latency_floor_ms': quality.DEFAULTS['latency_floor_ms'],
+        'jitter_ms': quality.DEFAULTS['jitter_ms'],
+        'countries': {
+            '<cc>': {
+                'download_mbps': '<OPTIONAL_INT>',
+                'upload_mbps': '<OPTIONAL_INT>',
+                'latency_floor_ms': '<OPTIONAL_INT>',
+                'jitter_ms': '<OPTIONAL_INT>',
+            }
+        },
+        'slots': {
+            'pia-<cc>-01': {
+                'download_mbps': '<OPTIONAL_INT>',
+                'upload_mbps': '<OPTIONAL_INT>',
+                'latency_floor_ms': '<OPTIONAL_INT>',
+                'jitter_ms': '<OPTIONAL_INT>',
+            }
+        },
+    },
 }
 
 
@@ -304,10 +331,45 @@ def interactive_spec(available=None):
         'interface_names': if_names,
     }
     if q_enabled:
+        base_dl = prompt_int('Quality default download Mbps', 1, 10000, quality.DEFAULTS['download_mbps'])
+        base_ul = prompt_int('Quality default upload Mbps', 1, 10000, quality.DEFAULTS['upload_mbps'])
+        q_interval = prompt_int('Quality test interval seconds', 60, 86400, quality.DEFAULTS['interval'])
+        q_retry = prompt_int('Quality retry interval seconds', 30, min(3600, q_interval), min(quality.DEFAULTS['retry_interval'], q_interval))
+        q_failures = prompt_int('Quality consecutive failures before rotation', 2, 10, quality.DEFAULTS['failures'])
+        q_cooldown = prompt_int('Quality base cooldown seconds', 60, 86400, quality.DEFAULTS['cooldown'])
+        q_jitter = prompt_int('Quality minimum jitter threshold (ms)', 10, 2000, quality.DEFAULTS['jitter_ms'])
+        q_floor = prompt_int('Quality minimum latency floor (ms)', 50, 5000, quality.DEFAULTS['latency_floor_ms'])
+        q_countries = {}
+        if prompt_bool('Set per-country quality overrides?', False):
+            for row in countries:
+                cc = row['country'].lower()
+                raw_dl = input(f'  {row["country"]} download Mbps [default {base_dl}]: ').strip()
+                raw_ul = input(f'  {row["country"]} upload Mbps [default {base_ul}]: ').strip()
+                raw_fl = input(f'  {row["country"]} latency floor ms [default {q_floor}]: ').strip()
+                raw_jt = input(f'  {row["country"]} jitter ms [default {q_jitter}]: ').strip()
+                ov = {}
+                if raw_dl:
+                    ov['download_mbps'] = int(raw_dl)
+                if raw_ul:
+                    ov['upload_mbps'] = int(raw_ul)
+                if raw_fl:
+                    ov['latency_floor_ms'] = int(raw_fl)
+                if raw_jt:
+                    ov['jitter_ms'] = int(raw_jt)
+                if ov:
+                    q_countries[cc] = ov
         spec['quality'] = {
             'enabled': True,
-            'download_mbps': prompt_int('Quality minimum download Mbps', 1, 10000, 150),
-            'upload_mbps': prompt_int('Quality minimum upload Mbps', 1, 10000, 30),
+            'download_mbps': base_dl,
+            'upload_mbps': base_ul,
+            'interval': q_interval,
+            'retry_interval': q_retry,
+            'failures': q_failures,
+            'cooldown': q_cooldown,
+            'latency_floor_ms': q_floor,
+            'jitter_ms': q_jitter,
+            'countries': q_countries,
+            'slots': {},
         }
     return spec
 
@@ -420,7 +482,17 @@ def main(argv=None):
 
     out_path = Path(args.output)
     cfg, items = build_config(spec, available=available, check_routes=not args.offline)
+    warnings = []
+    if not args.offline:
+        bounds = preflight.ephemeral_range()
+        if bounds:
+            low, high = bounds
+            overlap = sorted({p for s in items for p in (s.ss, s.probe) if low <= p <= high})
+            if overlap:
+                warnings.append(f'Internal SS/probe ports overlap ip_local_port_range ({low}-{high}): {overlap}')
     summary = summarize(cfg, items, None if args.check_only else out_path)
+    if warnings:
+        summary['warnings'] = warnings
 
     if not args.check_only:
         if out_path.exists() and not args.force:
@@ -436,6 +508,8 @@ def main(argv=None):
         print(json.dumps(summary, indent=2))
     else:
         print_human_summary(summary)
+        for msg in warnings:
+            print(f'Warning: {msg}')
         print('Validated only.' if args.check_only else f'Wrote {out_path} (mode 0600).')
     return 0
 

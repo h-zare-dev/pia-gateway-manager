@@ -43,6 +43,8 @@ class Pooled(unittest.TestCase):
             self.assertEqual(bal['fallbackTag'],'BLOCK')
             self.assertEqual(bal['selector'],[s.tag for s in g.ALL])
             self.assertEqual(pane['observatory']['probeInterval'],'10s')
+            self.assertEqual(pane['observatory']['probeURL'],'https://www.gstatic.com/generate_204')
+            self.assertNotIn('probeUrl',pane['observatory'])
             self.assertEqual({r['localPort'] for r in pane['routing']['rules']},{'8000'})
             self.assertTrue(all('ports' not in x for x in g.model(g.ALL)['services'].values()))
             self.assertTrue(all(x['environment']['HTTPPROXY']=='on'
@@ -74,15 +76,30 @@ class Pooled(unittest.TestCase):
                          {'quality':{'enabled':'yes'}},
                          {'quality':{'download_bytes':0}},
                          {'quality':{'countries':{'yy':{'download_mbps':2}}}},
+                         {'quality':{'slots':{'pia-xx-99':{'download_mbps':2}}}},
                          {'interface_names':'true'}):
             with self.subTest(override=override),self.assertRaises(ValueError):
                 layout.slots(self.cfg | override)
+
+    def test_slot_country_global_precedence(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg['quality'].update({
+            'download_mbps': 150,
+            'upload_mbps': 45,
+            'countries': {'xx': {'download_mbps': 100, 'upload_mbps': 30}},
+            'slots': {'pia-xx-01': {'download_mbps': 50}},
+        })
+        q = quality.settings(cfg)
+        p0 = quality.policy(q, g.ALL[0])
+        p1 = quality.policy(q, g.ALL[1])
+        self.assertEqual((p0['download_mbps'], p0['upload_mbps']), (50, 30))
+        self.assertEqual((p1['download_mbps'], p1['upload_mbps']), (100, 30))
 
     def state_fixture(self,folder):
         for slot in g.ALL:
             g.write(g.env(slot),'SHADOWSOCKS_PASSWORD=dummy-secret\nWIREGUARD_ENDPOINT_IP=192.0.2.'+str(slot.n)+'\n')
         st=g.state(g.ALL[0])
-        st['quality']={'bad_streak':1}
+        st['quality']={'bad_streak':quality.DEFAULTS['failures']-1}
         g.save(folder/(g.ALL[0].tag+'.state'),st)
 
     def test_rotation_excludes_current_and_blacklisted(self):
@@ -183,17 +200,31 @@ class Policy(unittest.TestCase):
         self.assertIn('192.0.2.1',quality.blacklist(st,100))
         self.assertFalse(quality.blacklist(st,21601))
         result={'rx':{'verdict':'bad'}}
-        self.assertFalse(quality.record(st,result,quality.DEFAULTS,100))
-        self.assertTrue(quality.record(st,result,quality.DEFAULTS,220))
-        st['quality']['rotate_after']=1000
-        self.assertFalse(quality.record(st,result,quality.DEFAULTS,340))
+        for i in range(quality.DEFAULTS['failures']-1):
+            self.assertFalse(quality.record(st,result,quality.DEFAULTS,100+i*900))
+        self.assertTrue(quality.record(st,result,quality.DEFAULTS,3000))
+        st['quality']['rotate_after']=10000
+        self.assertFalse(quality.record(st,result,quality.DEFAULTS,4000))
+        st['quality']['fail_rotations']=1
+        self.assertEqual(quality.next_cooldown(st,quality.DEFAULTS),quality.DEFAULTS['cooldown'])
+        st['quality']['fail_rotations']=3
+        self.assertEqual(quality.next_cooldown(st,quality.DEFAULTS),quality.DEFAULTS['cooldown']*4)
+        st['quality']['fail_rotations']=10
+        self.assertEqual(quality.next_cooldown(st,quality.DEFAULTS),86400)
+        quality.record(st,{'rx':{'verdict':'good'}},quality.DEFAULTS,11000)
+        self.assertEqual(st['quality']['fail_rotations'],0)
 
     def test_latency_relative(self):
         st={}
         for i in range(5):
-            self.assertFalse(quality.observe(st,330,quality.DEFAULTS,i))
-        self.assertFalse(quality.observe(st,1100,quality.DEFAULTS,5))
-        self.assertTrue(quality.observe(st,1200,quality.DEFAULTS,6))
+            self.assertFalse(quality.observe(st,640,quality.DEFAULTS,i))
+        # A 130 ms swing on a 640 ms link (~20%) is below the 25% relative jitter gate.
+        self.assertFalse(quality.observe(st,770,quality.DEFAULTS,5))
+        self.assertEqual(st['quality']['latency_bad'],0)
+        # Spikes exceeding latency_factor * baseline trigger after consecutive failures.
+        cfg=quality.DEFAULTS | {'failures':2}
+        self.assertFalse(quality.observe(st,2100,cfg,6))
+        self.assertTrue(quality.observe(st,2200,cfg,7))
 
 
 class Names(unittest.TestCase):

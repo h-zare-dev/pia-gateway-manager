@@ -305,13 +305,16 @@ def quality_check(selected,latency,child,config):
     backup.mkdir(mode=0o700,exist_ok=True)
     write(backup/env(s).name,env(s).read_text())
     if not register(s,excluded=excluded,validate_candidate=accept,on_failure=rejected):
+        q['fail_rotations']=q.get('fail_rotations',0)+1
+        wait=quality.next_cooldown(st,cfg)
         q['last_result']='failed_or_rolled_back'
-        q['next_test']=time.time()+cfg['cooldown']
+        q['rotate_after']=time.time()+wait
+        q['next_test']=time.time()+wait
         save(D/(s.tag+'.state'),st)
         return 1
     quality.ban(st,current,cfg,time.time())
-    q.update(last_result='rotated',bad_streak=0,latency_bad=0,latencies=[],
-             next_test=time.time()+cfg['interval'])
+    q.update(last_result='rotated',bad_streak=0,latency_bad=0,fail_rotations=0,
+             latencies=[],next_test=time.time()+cfg['interval'])
     st.update(fails=0,next=0,observed=0,recoveries=st['recoveries']+1)
     save(D/(s.tag+'.state'),st)
     return 0
@@ -409,6 +412,17 @@ def reconcile(tags, action, confirm):
     new = model(ALL)
     removed, changed, added = changes(old,new,tags)
     print('Retire:',removed,'Recreate:',changed,'Pending enrollment:',added)
+    policy_only = (
+        prior is not None and not (removed or changed or added)
+        and {k:v for k,v in SETTINGS.items() if k not in ('healthcheck','quality')}
+            == {k:v for k,v in prior.items() if k not in ('healthcheck','quality')}
+    )
+    if policy_only:
+        print('Policy-only update (healthcheck/quality); no containers or ports affected.')
+        if action=='apply':
+            save(D/'applied.json',SETTINGS)
+            print('Configuration applied.')
+        return
     check_ports(ALL,tags)
     available = inventory()
     for cc in sorted({s.cc for s in ALL}):

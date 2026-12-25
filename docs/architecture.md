@@ -150,14 +150,17 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
 #### `quality` Keys & Limits (`lab/quality.py`)
 
 - `enabled` (`bool`, default `false`)
-- `download_mbps` / `upload_mbps` (`1..10000`, defaults `150` / `30`)
+- `download_mbps` / `upload_mbps` (`1..10000`, defaults `150` / `45`)
 - `download_bytes` (`100_000..100_000_000`, default `20_000_000`)
 - `upload_bytes` (`100_000..25_000_000`, default `5_000_000`)
-- `interval` (`60..86400`, default `3600`), `retry_interval` (`30..3600`, default `120`, must be `<= interval`)
-- `failures` (`2..10`, default `2`), `cooldown` (`60..86400`, default `1800`), `blacklist_seconds` (`60..604800`, default `21600`)
-- `latency_factor` (`2..20`, default `3`), `latency_floor_ms` (`50..5000`, default `200`), `jitter_ms` (`10..2000`, default `60`)
+- `interval` (`60..86400`, default `7200`), `retry_interval` (`30..3600`, default `900`, must be `<= interval`)
+- `failures` (`2..10`, default `3`), `cooldown` (`60..86400`, default `7200`), `blacklist_seconds` (`60..604800`, default `21600`)
+- `latency_factor` (`2..20`, default `3`), `latency_floor_ms` (`50..5000`, default `200`), `jitter_ms` (`10..2000`, default `120`)
 - `timeout` (`5..60`, default `30`), `min_available_mib` (`256..65536`, default `2048`)
 - `countries`: optional map keyed by lowercase enabled country code overriding `download_mbps`, `upload_mbps`, `latency_floor_ms`, or `jitter_ms`
+- `slots`: optional map keyed by enabled slot tag (`pia-<cc>-<nn>`) overriding the same four fields (precedence: **`slot → country → global`**)
+- **Relative jitter:** triggers only when consecutive RTT delta exceeds both `jitter_ms` **and** `25%` of the slot's median baseline RTT (prevents false triggers on long-haul/high-RTT links).
+- **Exponential backoff:** consecutive failed/rolled-back quality rotations double `cooldown` (capped at `24h`) and reset on a healthy probe or successful rotation.
 
 ---
 
@@ -187,7 +190,9 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
   - `flat`: `settings = {address, port, method, password}` — required by `Xray v26.12.22`.
   - `bootstrap.py` pins the downloaded validation binary to `v26.11.9` (`legacy`) or `v26.12.22` (`flat`) unless `XRAY_RELEASE` or `XRAY_SOURCE` overrides it. Existing `lab/xray` binaries are preserved.
 - **Per-slot Guardian ports:** set `routing.include_test_ports: true` to export individual `test_port` rules alongside `balancer_port` rules in `panel.json`; set `false` to expose only country pool ports externally while keeping `test_port` in loopback `runtime/test.json`.
-- **Observatory key casing note:** for `routing.strategy: "roundRobin"`, `layout.py` currently emits `observatory.probeUrl` (lowercase `rl`). Go's JSON decoder in Xray accepts it case-insensitively during `xray run -test`, but strict JSON validators or panel UIs (such as PasarGuard imports) may require `"probeURL"`. Verify generated `roundRobin` fragments before importing.
+- **Observatory key casing:** for `routing.strategy: "roundRobin"`, `layout.py` emits `observatory.probeURL` (uppercase `URL`), compatible with both Xray and strict PasarGuard JSON validators.
+- **Policy-only apply & live port checks:** `preflight.py` checks real `LISTEN` sockets (via `ss -lntH`) for active kernel-DNAT `ss` ports so live `ESTAB`/`TIME_WAIT` traffic does not falsely block `plan`/`apply`, and warns if internal ports overlap `net.ipv4.ip_local_port_range`. Changes limited to `healthcheck` or `quality` update `runtime/applied.json` atomically without restarting containers.
+- **Telemetry summary (`gateway.py report`):** reports real tunnel throughput (`rx_mbps`/`tx_mbps`), RTT `med`/`p95`/`peak`, deduplicated quality probe speeds (`probe_mbps`, `aggregate_mbps`, `direct_mbps`), and `rotated` vs `failed_or_rolled_back` counts per slot.
 - **Manual import only:** no script in this repository edits, restarts, or imports into PasarGuard.
 
 ---

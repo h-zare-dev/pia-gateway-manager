@@ -124,6 +124,38 @@ class Lab(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 metrics.report(Path(d))
             self.assertIn('xx samples 1 avg 100', out.getvalue())
+            self.assertIn('RTT (ms):', out.getvalue())
+
+    def test_report_includes_quality_probes_and_rotations(self):
+        import contextlib, io, metrics, time
+        s = self.items[0]
+        now = int(time.time())
+        row = {
+            'ts': now, 'cpu': 50, 'ram_mib': 4000, 'available_mib': 6000,
+            'tunnels': {
+                s.tag: {
+                    'ok': True, 'ms': 200, 'rx_mbps': 10, 'tx_mbps': 2, 'recoveries': 1,
+                    'quality': {
+                        'last_test': now - 10, 'last_attempt': now - 20, 'last_result': 'rotated',
+                        'results': {
+                            'rx': {'probe_mbps': 180, 'aggregate_mbps': 190, 'direct_mbps': None},
+                            'tx': {'probe_mbps': 60, 'aggregate_mbps': 62, 'direct_mbps': None},
+                        },
+                    },
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as d:
+            md = Path(d) / 'metrics'
+            md.mkdir()
+            (md / f'{now // 3600}.jsonl').write_text(json.dumps(row) + '\n' + json.dumps(row) + '\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                metrics.report(Path(d))
+            text = out.getvalue()
+            self.assertIn('Quality probes (Mbps):', text)
+            self.assertIn('n=1 med=180', text)
+            self.assertIn("'rotated': 1", text)
 
     def test_restart_before_registration(self):
         with patch.object(g, 'read', return_value={'WIREGUARD_ENDPOINT_IP': '1.1.1.1'}), \

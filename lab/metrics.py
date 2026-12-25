@@ -84,8 +84,21 @@ def record(folder,items,latency,state,read,env):
         print(json.dumps(row),file=f)
 
 
+def _summary(vals):
+    sv=sorted(vals)
+    return (f'n={len(sv)} med={round(statistics.median(sv),1)} '
+            f'avg={round(statistics.mean(sv),1)} '
+            f'p95={round(sv[math.ceil(.95*len(sv))-1],1)} '
+            f'peak={round(max(sv),1)}')
+
+
 def report(folder):
     samples=collections.defaultdict(list)
+    rtt=collections.defaultdict(list)
+    quality_probes=collections.defaultdict(list)
+    seen_probes=set()
+    seen_attempts={}
+    rotations=collections.defaultdict(collections.Counter)
     last={}
     for p in sorted((folder/'metrics').glob('*.jsonl')):
         for line in p.read_text().splitlines():
@@ -100,11 +113,28 @@ def report(folder):
                 cc=tag.split('-')[1]
                 countries[cc]=countries.get(cc,False) or item['ok']
                 samples[tag].append(100*item['ok'])
+                if item.get('ms') is not None:rtt[tag].append(item['ms'])
                 if 'mbps' in item:samples[tag+' Mbps'].append(item['mbps'])
                 for key in ('rx_mbps','tx_mbps'):
                     if key in item:
                         samples[tag+' '+key].append(item[key])
                         country_rates.setdefault((cc,key),[]).append(item[key])
+                q=item.get('quality') or {}
+                lt=q.get('last_test')
+                if lt and (tag,lt) not in seen_probes:
+                    seen_probes.add((tag,lt))
+                    res=q.get('results') or {}
+                    for direction in ('rx','tx'):
+                        part=res.get(direction) or {}
+                        for metric in ('probe_mbps','aggregate_mbps','direct_mbps'):
+                            val=part.get(metric)
+                            if val is not None:
+                                quality_probes[(tag,direction,metric)].append(val)
+                                quality_probes[(cc,direction,metric)].append(val)
+                la,lr=q.get('last_attempt'),q.get('last_result')
+                if la and lr and seen_attempts.get(tag)!=(la,lr):
+                    seen_attempts[tag]=(la,lr)
+                    rotations[tag][lr]+=1
                 last[tag]=item['recoveries']
             for cc,ok in countries.items():samples[cc].append(100*ok)
             for (cc,key),values in country_rates.items():
@@ -113,5 +143,15 @@ def report(folder):
     for name,v in sorted(samples.items()):
         print(name,'samples',len(v),'avg',round(statistics.mean(v),2),
               'p95',sorted(v)[math.ceil(.95*len(v))-1],'peak',max(v))
+    if rtt:
+        print('RTT (ms):')
+        for tag,v in sorted(rtt.items()):
+            print(' ',tag,_summary(v))
+    if quality_probes:
+        print('Quality probes (Mbps):')
+        for (scope,direction,metric),v in sorted(quality_probes.items()):
+            print(' ',scope,direction,metric,_summary(v))
+    if rotations:
+        print('Quality rotations:',{tag:dict(c) for tag,c in sorted(rotations.items())})
     print('Lifetime recoveries',last)
     return 0

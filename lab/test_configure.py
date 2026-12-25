@@ -21,6 +21,8 @@ class ConfigureTests(unittest.TestCase):
         self.assertIn('<ISO2_CODE>', text)
         self.assertIn('<RFC1918_CIDR>', text)
         self.assertIn('<PRODUCTION_TCP_PORT>', text)
+        self.assertIn('"countries"', text)
+        self.assertIn('"slots"', text)
 
     def test_cli_flags_generate_valid_config_and_json_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,6 +91,24 @@ class ConfigureTests(unittest.TestCase):
         dup['countries'][1]['balancer_port'] = dup['countries'][0]['balancer_port']
         with self.assertRaises(ValueError):
             configure.build_config(dup)
+
+    def test_spec_file_with_per_country_and_slot_quality(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = fixtures.pooled_config('roundRobin')
+            spec['quality'] = {
+                'enabled': True,
+                'download_mbps': 150,
+                'upload_mbps': 45,
+                'countries': {'xx': {'download_mbps': 50, 'upload_mbps': 18, 'latency_floor_ms': 800, 'jitter_ms': 200}},
+                'slots': {'pia-yy-01': {'download_mbps': 100}},
+            }
+            spec_path = Path(tmp) / 'spec.json'
+            out = Path(tmp) / 'config.local.json'
+            spec_path.write_text(json.dumps(spec))
+            self.assertEqual(configure.main(['--offline', '--spec', str(spec_path), '--output', str(out)]), 0)
+            cfg = json.loads(out.read_text())
+            self.assertEqual(cfg['quality']['countries']['xx']['download_mbps'], 50)
+            self.assertEqual(cfg['quality']['slots']['pia-yy-01']['download_mbps'], 100)
 
     def test_generic_balancer_tag_uses_country_code(self):
         cfg = fixtures.pooled_config('leastLoad')

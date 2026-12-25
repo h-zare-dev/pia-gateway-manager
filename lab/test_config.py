@@ -86,11 +86,41 @@ class ConfigTests(unittest.TestCase):
 
     def test_ownership(self):
         s = layout.slots(self.cfg)[0]
-        with patch.object(preflight, 'owners', return_value={s.ss: ('other', 'svc', '127.0.0.1')}), patch.object(preflight, 'free', return_value=True):
+        with patch.object(preflight, 'owners', return_value={s.ss: ('other', 'svc', '127.0.0.1')}), \
+             patch.object(preflight, 'listening_ports', return_value=set()), patch.object(preflight, 'free', return_value=True):
             with self.assertRaises(RuntimeError):
                 preflight.check_ports([s], [s.tag])
-        with patch.object(preflight, 'owners', return_value={}), patch.object(preflight, 'free', return_value=True):
+        # Active kernel SS port with active ESTAB/TIME_WAIT (free=False) but no LISTEN passes.
+        with patch.object(preflight, 'owners', return_value={}), \
+             patch.object(preflight, 'listening_ports', return_value=set()), \
+             patch.object(preflight, 'free', side_effect=lambda p: p != s.ss):
             preflight.check_ports([s], [s.tag])
+        # Active kernel SS port with a real LISTEN socket is still rejected.
+        with patch.object(preflight, 'owners', return_value={}), \
+             patch.object(preflight, 'listening_ports', return_value={s.ss}), patch.object(preflight, 'free', return_value=True):
+            with self.assertRaises(RuntimeError):
+                preflight.check_ports([s], [s.tag])
+
+    def test_policy_only_reconcile_skips_ports_and_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(g, 'D', Path(tmp)), \
+             patch.object(g, 'inventory') as inv, patch.object(g, 'check_ports') as chk, \
+             patch.object(g, 'dc') as dc:
+            g.configure(self.cfg)
+            g.render(g.ALL)
+            g.save(Path(tmp) / 'applied.json', self.cfg)
+            tags = [s.tag for s in g.ALL]
+            updated = copy.deepcopy(self.cfg)
+            updated['healthcheck']['interval'] = 90
+            updated['quality'] = {'enabled': True, 'download_mbps': 150, 'upload_mbps': 45,
+                                  'countries': {'xx': {'download_mbps': 50}}}
+            g.configure(updated)
+            g.reconcile(tags, 'apply', False)
+            inv.assert_not_called()
+            chk.assert_not_called()
+            dc.assert_not_called()
+            applied = json.loads((Path(tmp) / 'applied.json').read_text())
+            self.assertEqual(applied['healthcheck']['interval'], 90)
+            self.assertEqual(applied['quality']['countries']['xx']['download_mbps'], 50)
 
     def test_reconcile(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(g, 'D', Path(tmp)), \

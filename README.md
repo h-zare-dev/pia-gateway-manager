@@ -107,7 +107,8 @@ bash stage.sh
 - **نام بالانسر:** به‌صورت یکنواخت از کد دوحرفی کشور ساخته می‌شود (`balancer-pia-<cc>`).
 - **اسلات‌های غیرمتوالی:** از طریق `countries[].slots` می‌توان اندیس‌های پراکنده را بدون تغییر نام سرویس یا چرخش کلید حفظ کرد. فرمول پورت هر اسلات: `start + (index - 1)`.
 - **سازگاری فرمت Shadowsocks در Xray:** کلید `routing.shadowsocks_format` مقدار `legacy` (`settings.servers` برای `Xray 26.11.9`) یا `flat` (فیلدهای مستقیم زیر `settings` برای `Xray 26.12.22`) را می‌پذیرد.
-- **نکته‌ی `observatory` برای ایمپورت در پاسارگاد:** در حالت `roundRobin`، `layout.py` فعلاً کلید `probeUrl` (با `rl` کوچک) تولید می‌کند؛ در صورت نیاز به اعتبارسنج سخت‌گیر در پنل پاسارگاد، کلید را قبل از ایمپورت به `probeURL` بررسی کنید.
+- **آستانهٔ سرعت و کیفیت به‌ازای کشور یا اسلات:** با `quality.countries.<cc>` و `quality.slots.<tag>` می‌توان برای هر لوکیشن یا حتی هر اسلات خاص، `download_mbps`، `upload_mbps`، `latency_floor_ms` و `jitter_ms` متفاوت گذاشت (اولویت: `slot → country → global`). همچنین جیتر نسبی (`25%`) و backoff نمایی پس از rollbackهای متوالی به‌صورت خودکار جلوی چرخش‌های بی‌فایده را می‌گیرند.
+- **`observatory` در حالت `roundRobin`:** خروجی `layout.py` اکنون کلید استاندارد `probeURL` تولید می‌کند.
 - **پورت‌های تست هر اسلات (Guardian):** با `routing.include_test_ports` تعیین می‌شود که پورت‌های مستقیم `test_port` در `panel.json` نیز خروجی داده شوند یا فقط در `test.json` لوپ‌بک بمانند.
 - **مرزهای میزبان:** تنظیمات بافرهای TCP کرنل، `tcp_notsent_lowat`، تنظیمات حافظهٔ Go در Xray و ایمپورت دستی پروفایل در پاسارگاد بر عهدهٔ اپراتور/Ansible است.
 

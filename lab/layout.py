@@ -231,7 +231,7 @@ def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', pane
             bind(group[0].balance,tag,True)
         if strategy=='roundRobin':
             cfg['observatory']=dict(subjectSelector=[s.tag for s in items],
-                probeUrl='https://www.gstatic.com/generate_204',probeInterval='10s',
+                probeURL='https://www.gstatic.com/generate_204',probeInterval='10s',
                 enableConcurrency=True)
         else:
             cfg['burstObservatory']=dict(subjectSelector=[s.tag for s in items],

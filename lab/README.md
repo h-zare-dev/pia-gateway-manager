@@ -59,12 +59,12 @@ slots without a permanent auxiliary Xray, keep managed kernel networking and
   },
   "quality": {
     "enabled": true,
-    "download_mbps": 250,
-    "upload_mbps": 30,
-    "interval": 3600,
-    "retry_interval": 120,
-    "failures": 2,
-    "cooldown": 1800,
+    "download_mbps": 150,
+    "upload_mbps": 45,
+    "interval": 7200,
+    "retry_interval": 900,
+    "failures": 3,
+    "cooldown": 7200,
     "blacklist_seconds": 21600,
     "download_bytes": 20000000,
     "upload_bytes": 5000000,
@@ -72,8 +72,9 @@ slots without a permanent auxiliary Xray, keep managed kernel networking and
     "min_available_mib": 2048,
     "latency_factor": 3,
     "latency_floor_ms": 200,
-    "jitter_ms": 60,
-    "countries": {}
+    "jitter_ms": 120,
+    "countries": {},
+    "slots": {}
   },
   "interface_names": false
 }
@@ -95,10 +96,7 @@ in the offline test profile when include_test_ports is false. Panel imports
 remain an operator action. Selection is per connection, not byte-perfect
 balancing, and a live TCP connection is not migrated to another exit.
 
-> Note: for `roundRobin` exports, `layout.py` currently emits `observatory.probeUrl`
-> (lowercase `rl`). Xray's Go JSON decoder accepts it case-insensitively, whereas
-> strict JSON validators or panel UIs (such as PasarGuard imports) may expect
-> `"probeURL"`; verify the key casing before importing.
+`roundRobin` exports emit `observatory.probeURL` (uppercase `URL`) for compatibility with strict panel JSON validators.
 
 Quality recovery shares the existing serialized timer and lock. Hard failures
 retain priority. Only one selected slot is evaluated for throughput per cycle;

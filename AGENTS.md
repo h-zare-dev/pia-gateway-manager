@@ -16,7 +16,7 @@ The operator supplies the target host, SSH identity and deployment authorization
 - lab/gateway.py runs from lab/. The timer uses runtime/applied.json. runtime/active.json lists enrolled tags. A pending slot has configuration but no guaranteed connection. Never hand-edit runtime state.
 - lab/bootstrap.py installs a private executable. Prefer a trusted version matching the node. Never execute commands in the node container to change it.
 - lab/metrics.py reads telemetry. lab/panel_profile.py produces a sensitive offline profile. No code imports a panel profile.
-- Note for `roundRobin` exports: `lab/layout.py` currently emits `observatory.probeUrl` (lowercase `rl`); verify whether the target PasarGuard importer requires `"probeURL"` before manual import.
+- `roundRobin` exports emit `observatory.probeURL` (uppercase `URL`). Policy-only changes (`healthcheck`/`quality`) update `runtime/applied.json` without restarting containers; `quality` supports per-country (`quality.countries`) and per-slot (`quality.slots`) overrides with exponential backoff on failed rotations.
 - Never print .env, full Docker inspect or compose config output, runtime JSON, private keys, passwords, tokens or subscription links. Use docker compose config -q. Do not use shell tracing. Let the operator supply credentials in a private terminal or a protected file.
 
 ## Deployment checklist
