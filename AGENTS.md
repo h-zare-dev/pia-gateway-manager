@@ -9,7 +9,8 @@ The operator supplies the target host, SSH identity and deployment authorization
 ## Files and state
 
 - Full module map, configuration schema, naming/port conventions, Xray schema compatibility and CLI reference live in docs/architecture.md.
-- lab/config.direct.example.json and lab/config.kernel.example.json are public templates. lab/config.local.json is the operator's desired state. Keep it across upgrades. Do not overwrite or auto-commit it.
+- lab/configure.py generates lab/config.local.json (mode 0600) interactively for humans or non-interactively for agents via `--spec <file|->` / `--country` flags (`--print-schema`, `--countries --json`, `--check-only --json`). Never hardcode operator countries, ports, or subnets in the repository.
+- lab/config.local.json is the operator's desired state. Keep it across upgrades. Do not overwrite or auto-commit it.
 - lab/pia.py holds shared PIA API, WireGuard config, atomic write, and direct probe helpers.
 - lab/layout.py validates settings and generates the Compose and Xray models. lab/preflight.py checks ports and computes service differences.
 - lab/gateway.py runs from lab/. The timer uses runtime/applied.json. runtime/active.json lists enrolled tags. A pending slot has configuration but no guaranteed connection. Never hand-edit runtime state.
@@ -22,7 +23,7 @@ The operator supplies the target host, SSH identity and deployment authorization
 
 1. Read lab/README.md. Verify dependencies, project isolation, ports, subnet capacity and node baseline. Stop on unidentified workloads, an unhealthy node, missing credentials or inadequate resources. Do not upgrade system packages on an active node just to complete deployment.
 2. Run offline tests and gateway.py plan. A warning about public profile ports forbids binding those ports. Internal conflicts block rollout. Do not free ports by stopping services.
-3. For a fresh install use bash install.sh, then bash stage.sh --first. Wait for a verified country, kernel WireGuard and successful end-to-end status. Compare the node's ID, PID, restart count, health, listeners and panel connectivity with baseline.
+3. For a fresh install, humans run `bash install.sh` (interactive wizard); agents run `python3 configure.py --countries --json`, build a spec matching `python3 configure.py --print-schema`, validate with `--check-only --json`, pre-provision `lab/.env` (0600), and run `bash install.sh --spec <file>`. Then run `bash stage.sh --first`. Wait for a verified country, kernel WireGuard and successful end-to-end status. Compare the node's ID, PID, restart count, health, listeners and panel connectivity with baseline.
 4. Proceed with bash stage.sh only after the canary passes. Stop on failed checks, country mismatch, sustained CPU above 75%, available RAM below 2 GiB or any node deterioration. Check each group. A successful registration alone does not demonstrate a healthy tunnel.
 5. For updates compare plan with the requested scope. Do not pass --confirm-changes unless the specific retirements/recreations are authorized. Do not refresh healthy slots. Changes in cipher or SS ports require synchronized panel work by the operator.
 6. Verify timer, port bindings, individual exits and independent endpoints. If authorized and ports are free, use the isolated test profile to check balancers. Test failover only on disposable lab slots with separate authorization. Do not claim existing TCP sessions survive a failed tunnel.
@@ -33,12 +34,11 @@ The operator supplies the target host, SSH identity and deployment authorization
 Use Python standard library only. Run python3 -m unittest -v from lab/ and bash -n on every script. Use a disposable checkout for render/validate, never an installed runtime. Validate Compose and Xray syntax in CI. Include regression coverage for configuration changes, port allocation, retirement, recovery and secret handling.
 
 
-## Optimized fresh installs
+## Kernel forwarding fresh installs
 
-Use config.direct.example.json for fresh three-slot installs. Verify ss-local is
+Use `lab/configure.py` (never copy personal defaults). Verify ss-local is
 available and that both HTTP and authenticated Shadowsocks checks pass.
-The ten-slot pooled example remains opt-in via config.kernel.example.json. Preserve local settings
-and secrets on upgrade. Verify no published SS ports, no project docker-proxy,
+Preserve local settings and secrets on upgrade. Verify no published SS ports, no project docker-proxy,
 one labeled shared bridge, stable IPs, actual authenticated exits, peer isolation,
 fail-closed behavior and the persistent forwarding unit. An existing custom
 forwarding table or unmanaged shared bridge is a blocker for automatic rollout.

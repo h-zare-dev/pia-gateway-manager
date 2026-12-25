@@ -14,7 +14,11 @@ jobs:
         working-directory: lab
         run: |
           python3 -m unittest -v
-          cp config.direct.example.json config.local.json
+          python3 configure.py --offline --strategy direct \
+            --country XX:1:8001:8101:8201:8301 \
+            --country YY:1:8002:8102:8202:8302 \
+            --country ZZ:1:8003:8103:8203:8303 \
+            --subnet 10.77.0.0/27 --gateway 10.77.0.1 --json
           python3 gateway.py render
           docker compose -f runtime/compose.json config -q
           test ! -e runtime/probe.json
@@ -30,7 +34,10 @@ jobs:
               assert len(clients)==3 and clients.poll() is None
           assert all(p.poll() is not None for p in clients)
           PY
-          cp config.kernel.example.json config.local.json
+          python3 configure.py --offline --force --strategy leastLoad \
+            --country XX:2:8001:8101:8201:8301 \
+            --country YY:2:8002:8111:8211:8311 \
+            --subnet 10.77.0.0/27 --gateway 10.77.0.1 --json
           python3 gateway.py render
           docker compose -f runtime/compose.json config -q
           python3 - <<'PY'

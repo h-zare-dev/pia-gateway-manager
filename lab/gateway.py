@@ -28,8 +28,8 @@ run = pia.run
 read = pia.env_read
 write = pia.atomic
 XRAY = os.getenv('LAB_XRAY',str(ROOT/'xray'))
-SETTINGS = load_config(ROOT/"config.direct.example.json")
-ALL = slots(SETTINGS)
+SETTINGS = None
+ALL = []
 
 
 def save(path, data):
@@ -373,6 +373,10 @@ def cycle(selected,action,child):
 
 def configure(cfg):
     global ALL, SETTINGS
+    if cfg is None:
+        SETTINGS = None
+        ALL = []
+        return
     ALL = slots(cfg)
     SETTINGS = cfg
 

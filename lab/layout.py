@@ -6,7 +6,6 @@ from pathlib import Path
 from dataclasses import dataclass
 
 ROOT = Path(__file__).resolve().parent
-NAMES = dict(it='italy', be='belgium', dk='denmark', at='austria', ch='switzerland')
 METHOD = 'aes-128-gcm'
 PROJECT = 'pia-ss-lab'
 IMAGE = 'qmcgaw/gluetun:v3.41.3'
@@ -26,7 +25,6 @@ class Slot:
         return f'pia-{self.cc}-{self.n:02}'
 
 LOCAL = ROOT/'config.local.json'
-EXAMPLE = ROOT/'config.direct.example.json'
 CIPHERS = (METHOD, 'aes-256-gcm', 'chacha20-ietf-poly1305')
 
 
@@ -39,7 +37,9 @@ def unique(pairs):
 
 def load_config(path=None):
     if path is None:
-        path = LOCAL if LOCAL.exists() else EXAMPLE
+        path = LOCAL
+        if not path.exists():
+            raise RuntimeError('Missing config.local.json; run: python3 configure.py')
     return json.loads(path.read_text(), object_pairs_hook=unique)
 
 
@@ -224,7 +224,7 @@ def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', pane
     else:
         for cc in dict.fromkeys(s.cc for s in items):
             group = [s for s in items if s.cc==cc]
-            tag = 'balancer-pia-'+NAMES.get(cc,cc)
+            tag = 'balancer-pia-'+cc
             route['balancers'].append(dict(tag=tag,selector=[s.tag for s in group],
                 fallbackTag='BLOCK',strategy=(dict(type='roundRobin') if strategy=='roundRobin'
                     else dict(type='leastLoad',settings=dict(expected=min(2,len(group)),maxRTT='2s',tolerance=0.3)))))

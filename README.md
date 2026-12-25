@@ -1,58 +1,72 @@
 # PIA Gateway Manager
 
-[Architecture reference](docs/architecture.md) · [Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md) · [Direct 3-exit example](lab/config.direct.example.json) · [Pooled 10-slot example](lab/config.kernel.example.json)
+[Architecture reference](docs/architecture.md) · [Installation and operations](lab/README.md) · [Agent handoff](AGENTS.md)
 
-مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. پروژه به‌صورت یکپارچه در پوشهٔ **lab/** قرار دارد و از یک Bridge خصوصی مشترک با فورواردینگ کرنل (`nftables`) و بررسی دوتایی بدون Xray کمکی استفاده می‌کند.
+مدیریت چند تونل مستقل WireGuard برای Private Internet Access روی لینوکس. کل پروژه به‌صورت مستقل در پوشهٔ **`lab/`** قرار دارد و روی یک Bridge خصوصی مشترک با فورواردینگ کرنل (`nftables`) و بررسی دوتایی بدون Xray کمکی اجرا می‌شود.
+
+**هیچ کشور، پورت یا ساب‌نتی در مخزن هاردکد نیست.** هنگام راه‌اندازی، ابزار `lab/configure.py` تمام این مقادیر را به‌صورت تعاملی از کاربر می‌پرسد (یا در حالت غیرتعاملی از ایجنت/اسکریپت دریافت می‌کند) و `lab/config.local.json` را با مجوز `0600` می‌سازد.
 
 **وضعیت نسخه** — آزمایشی، فقط TCP. تست‌های خودکار ساختار تنظیمات و رفتار کنترل‌کننده را بررسی می‌کنند. عملکرد واقعی، پایداری، مصرف CPU و حفظ کشور خروجی باید روی سرور مقصد اندازه‌گیری شوند.
 
 ## مسیر ترافیک
 
-    VLESS client → PasarGuard / Xray → direct country or Guardian port
-                 → local Shadowsocks → Gluetun → kernel WireGuard → PIA
+    VLESS client → PasarGuard / Xray → country port (direct or balanced) or per-slot test port
+                 → local Shadowsocks → nftables (pia_gateway_kernel) → Gluetun → kernel WireGuard → PIA
 
-نصب تازه به‌صورت پیش‌فرض سه تونل مستقل روی یک Bridge خصوصی مشترک می‌سازد. هر پورت مستقیماً به یک خروجی وصل است. پورت‌های کانتینر منتشر نمی‌شوند و nftables ترافیک محلی را به Shadowsocks می‌رساند. برای بررسی سلامت، HTTP خصوصی و Shadowsocks هر دو باید پاسخ بدهند. برای تست دوم ابزار `ss-local` از بستهٔ `shadowsocks-libev` لازم است. بررسی دوره‌ای Xray اجرا نمی‌کند.
+## راه‌اندازی برای انسان (تعاملی)
 
-| کشور | پورت مستقیم | تست Guardian | Shadowsocks محلی |
-|---|---:|---:|---:|
-| ایتالیا IT | 2001 | 21002 | 19012 |
-| اتریش AT | 2004 | 24001 | 19031 |
-| سوئیس CH | 2005 | 25002 | 19022 |
-
-برای حالت ده‌تونلی با بالانسر، [نمونهٔ قبلی](lab/config.kernel.example.json) همچنان در دسترس است.
-
-نگاشت بالا فقط نمونه نصب تازه است؛ فایل محلی موجود و شناسه‌های تونل‌ها را تغییر ندهید. نسخه به‌صورت خودکار نصب فعال را به معماری تازه مهاجرت نمی‌دهد. راهنمای [شبکه بهینه](lab/README.md#kernel-forwarding) را بخوانید.
-
-## شروع کار
-
-۱. مشخصات میزبان، پورت‌ها، ظرفیت شبکه‌های Docker و وضعیت نود را طبق [راهنمای نصب](lab/README.md#preflight) ثبت کنید. اگر نود زیر بار است، اجازهٔ نصب به معنی اجازهٔ تغییر پروفایل نود نیست.
-
-۲. در یک نصب تازه روی میزبان تست، با کاربر root از مسیر زیر استفاده کنید. پیش از نصب از نسخهٔ بازبینی‌شدهٔ کد استفاده کنید.
+با کاربر `root` روی میزبان لینوکس:
 
 ```bash
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
 cd /opt/pia-ss-lab/lab
-test -e config.local.json || install -m 600 config.direct.example.json config.local.json
-python3 gateway.py countries
-python3 gateway.py plan
 bash install.sh
-bash stage.sh --first
-python3 gateway.py status
 ```
 
-۳. اولین تونل در تنظیمات پیش‌فرض ایتالیا است. کشور خروجی، سلامت نود و منابع را بررسی کنید. اگر آزمون موفق بود، ادامه دهید.
+`install.sh` اگر `config.local.json` وجود نداشته باشد، به‌صورت خودکار ویزارد تعاملی `python3 configure.py` را باز می‌کند که لیست زندهٔ کشورهای PIA را نمایش می‌دهد و به‌ترتیب این موارد را می‌پرسد:
+- استراتژی مسیریابی (`direct` / `leastLoad` / `roundRobin`)
+- کد دوحرفی کشورها، تعداد اسلات (و در صورت نیاز اندیس‌های غیرمتوالی `slots`)
+- پورت تولید هر کشور (`balancer_port`)، پورت تست (`test_port_start`)، پورت شادوساکس محلی (`shadowsocks_port_start`) و پورت checker موقت (`probe_port_start`) — همراه با بررسی تداخل پورت
+- ساب‌نت خصوصی RFC1918 و گیت‌وی (با تخصیص خودکار IP اسلات‌ها و چک هم‌پوشانی روت و Docker)
+- تنظیمات WireGuard/Shadowsocks (`mtu`، `keepalive`، `cipher`، `shadowsocks_format`)، `include_test_ports`، `interface_names` و `quality`
+- نام کاربری و رمز عبور PIA در `lab/.env` (با مجوز `0600`)
+
+پس از نصب، تونل اول را با گارد منابع بالا بیاورید، کشور خروجی و سلامت نود را بررسی کنید و سپس بقیه را فعال کنید:
 
 ```bash
-bash stage.sh
+bash stage.sh --first
 python3 gateway.py status
+bash stage.sh
 python3 gateway.py report
 ```
 
-نصب به‌صورت خودکار پروفایل پاسارگارد را تغییر نمی‌دهد. تا وقتی ترافیک واقعی به این مسیرها هدایت نشود، گزارش ظرفیت فقط بار آزمایش و بررسی سلامت را نشان می‌دهد.
+## راه‌اندازی برای ایجنت هوش مصنوعی و اتوماسیون (غیرتعاملی)
+
+هیچ پرامپت TTY یا فایل پیش‌فرض شخصی لازم نیست؛ ایجنت می‌تواند کل پیکربندی را با خروجی ساخت‌یافته (`--json`) انجام دهد:
+
+```bash
+cd /opt/pia-ss-lab/lab
+python3 configure.py --countries --json          # ۱. دریافت لیست زندهٔ کشورها و تعداد سرورها
+python3 configure.py --print-schema              # ۲. دریافت اسکیمای استاندارد JSON (فقط placeholder)
+python3 configure.py --spec /path/spec.json --check-only --json   # ۳. اعتبارسنجی بدون نوشتن فایل
+bash install.sh --spec /path/spec.json           # ۴. ساخت config.local.json (0600)، نصب Xray و سرویس‌ها
+```
+
+یا با فلگ‌های مستقیم (بدون نیاز به فایل جدا):
+
+```bash
+python3 configure.py \
+  --strategy <direct|leastLoad|roundRobin> \
+  --country <CC>:<REPLICAS>:<BALANCER_PORT>:<TEST_START>:<SS_START>:<PROBE_START> \
+  --subnet <RFC1918_CIDR> --gateway <GATEWAY_IP> \
+  --ss-format <legacy|flat> --json
+```
+
+> اگر `config.local.json` موجود نباشد و `bash install.sh` بدون TTY و بدون `--spec` اجرا شود، با خطای واضح و بدون کپی کردن هیچ پیش‌فرض پنهانی متوقف می‌شود. فایل `lab/.env` (با `PIA_USER` و `PIA_PASS` و دسترسی `0600`) در حالت غیرتعاملی باید از قبل توسط اپراتور قرار داده شود.
 
 ## تغییر کشور و پورت
 
-فقط فایل محلی **lab/config.local.json** را ویرایش کنید. تغییرات نمونهٔ مخزن روی فایل محلی اعمال نمی‌شوند. ابتدا plan را ببینید. apply تنظیمات را ثبت می‌کند. stage فقط تونل‌های ثبت‌نشده را راه می‌اندازد.
+فقط فایل محلی **`lab/config.local.json`** را ویرایش کنید (یا دوباره `python3 configure.py --force` / `--spec` بزنید). ابتدا `plan` را ببینید؛ `apply` تنظیمات را ثبت می‌کند و `stage` فقط تونل‌های ثبت‌نشده را راه می‌اندازد:
 
 ```bash
 python3 gateway.py plan
@@ -60,7 +74,7 @@ python3 gateway.py apply
 bash stage.sh
 ```
 
-اگر plan حذف یا بازسازی نشان داد، قبل از تأیید، بخش [مدیریت تغییرات](lab/README.md#changes) را بخوانید. تغییر تعداد یک کشور به بازسازی همهٔ کانتینرها نیاز ندارد. تغییر سراسری رمزنگاری یا MTU روی همهٔ تونل‌ها اثر می‌گذارد.
+اگر `plan` حذف یا بازسازی نشان داد، قبل از تأیید (`--confirm-changes`) بخش [مدیریت تغییرات](lab/README.md#changes) را بخوانید.
 
 ## ساختار مخزن و ماژول‌ها
 
@@ -68,7 +82,8 @@ bash stage.sh
 
 | مسیر | نقش |
 | :--- | :--- |
-| `lab/pia.py` | توابع مشترک API سرویس PIA، تولید کلید/کانفیگ WireGuard، نوشتن اتمیک فایل و تست مستقیم اینترنت |
+| `lab/configure.py` | پیکربندی دوگانه: ویزارد تعاملی برای انسان و حالت `--spec` / `--country` / `--json` برای ایجنت |
+| `lab/pia.py` | توابع مشترک API سرویس PIA، تولید کلید/کانفیگ WireGuard، نوشتن اتمیک و تست مستقیم اینترنت |
 | `lab/layout.py` | اعتبارسنجی تنظیمات و تولید Compose و خروجی‌های Xray (`test`، `panel`) |
 | `lab/kernel_forward.py` | مدیریت Bridge اختصاصی `pia-ss-lab_shared` (`enable_icc=false`) و جدول `nftables` (`pia_gateway_kernel`) |
 | `lab/direct_check.py` | بررسی هم‌زمان HTTP خصوصی (`:8888`) و `ss-local` موقت (بدون Xray کمکی) |
@@ -77,37 +92,39 @@ bash stage.sh
 | `lab/interface_names.py` | نام‌گذاری آزمایشی و اختیاری `veth-<cc>-<nn>` روی میزبان با بازگردانی امن |
 | `lab/panel_profile.py` | تولید فایل آفلاین `runtime/pasarguard.json` از روی تمپلیت رمزنگاری‌شده‌ی `VLESS_TCP_NOTLS_WIRE` |
 | `lab/metrics.py` | ثبت ساعتی متریک‌ها تا ۷۲ ساعت در `runtime/metrics/` و خلاصه‌سازی با `report` |
-| `lab/preflight.py` / `bootstrap.py` | بررسی تداخل پورت‌ها، محاسبهٔ تفاوت سرویس‌ها و نصب Xray پین‌شده با چک SHA-256 |
-| `lab/install.sh` / `stage.sh` / `uninstall.sh` | نصب، فعال‌سازی مرحله‌ای با گارد منابع نود `node` و حذف تمیز سرویس‌ها |
+| `lab/preflight.py` / `bootstrap.py` | بررسی تداخل پورت‌ها، تفاوت سرویس‌ها و نصب Xray پین‌شده با چک SHA-256 |
+| `lab/install.sh` / `stage.sh` / `uninstall.sh` | نصب دوگانه، فعال‌سازی مرحله‌ای با گارد منابع نود `node` و حذف تمیز سرویس‌ها |
 | `lab/pia-ss-lab*.{service,timer}` | بازیابی قوانین `nftables` هنگام بوت و اجرای دوره‌ای بررسی سلامت |
 
-## حالت‌های کانفیگ و سازگاری Xray
+## حالت‌های مسیریابی و سازگاری Xray
 
-| قالب نمونه | شبکه و فورواردینگ | مسیریابی Xray | Xray کمکی |
-| :--- | :--- | :--- | :--- |
-| `lab/config.direct.example.json` *(پیش‌فرض نصب تازه)* | Bridge مشترک + `nftables` (`3` تونل مستقیم) | `direct` (۱ اسلات به‌ازای هر کشور) | ندارد |
-| `lab/config.kernel.example.json` *(اختیاری)* | Bridge مشترک + `nftables` (`10` اسلات، `5×2`) | `leastLoad` یا `roundRobin` | ندارد |
+| `routing.strategy` | توضیحات | Xray کمکی |
+| :--- | :--- | :--- |
+| `direct` *(پیش‌فرض)* | ۱ اسلات به‌ازای هر کشور؛ پورت کشور مستقیم به همان خروجی وصل می‌شود | ندارد |
+| `leastLoad` | چند اسلات به‌ازای هر کشور با `burstObservatory` (`1m`) و `fallbackTag: BLOCK` | ندارد |
+| `roundRobin` | چند اسلات به‌ازای هر کشور با `observatory` هم‌زمان (`10s`) و `fallbackTag: BLOCK` | ندارد |
 
-- **اسلات‌های غیرمتوالی:** از طریق آرایهٔ اختیاری `countries[].slots` می‌توان اندیس‌های پراکنده (مثل `[2, 3]`) را بدون تغییر نام سرویس یا چرخش کلید حفظ کرد. فرمول پورت هر اسلات: `start + (index - 1)`.
+- **نام بالانسر:** به‌صورت یکنواخت از کد دوحرفی کشور ساخته می‌شود (`balancer-pia-<cc>`).
+- **اسلات‌های غیرمتوالی:** از طریق `countries[].slots` می‌توان اندیس‌های پراکنده را بدون تغییر نام سرویس یا چرخش کلید حفظ کرد. فرمول پورت هر اسلات: `start + (index - 1)`.
 - **سازگاری فرمت Shadowsocks در Xray:** کلید `routing.shadowsocks_format` مقدار `legacy` (`settings.servers` برای `Xray 26.11.9`) یا `flat` (فیلدهای مستقیم زیر `settings` برای `Xray 26.12.22`) را می‌پذیرد.
 - **نکته‌ی `observatory` برای ایمپورت در پاسارگاد:** در حالت `roundRobin`، `layout.py` فعلاً کلید `probeUrl` (با `rl` کوچک) تولید می‌کند؛ در صورت نیاز به اعتبارسنج سخت‌گیر در پنل پاسارگاد، کلید را قبل از ایمپورت به `probeURL` بررسی کنید.
 - **پورت‌های تست هر اسلات (Guardian):** با `routing.include_test_ports` تعیین می‌شود که پورت‌های مستقیم `test_port` در `panel.json` نیز خروجی داده شوند یا فقط در `test.json` لوپ‌بک بمانند.
-- **مرزهای میزبان:** تنظیمات بافرهای TCP کرنل، `tcp_notsent_lowat`، تنظیمات حافظهٔ Go در Xray و ایمپورت دستی پروفایل در پاسارگاد بر عهدهٔ اپراتور/Ansible است و توسط این مخزن تغییر نمی‌کند.
+- **مرزهای میزبان:** تنظیمات بافرهای TCP کرنل، `tcp_notsent_lowat`، تنظیمات حافظهٔ Go در Xray و ایمپورت دستی پروفایل در پاسارگاد بر عهدهٔ اپراتور/Ansible است.
 
 ## حفاظت از اطلاعات
 
-- نام کاربری و پسورد PIA در lab/.env روی میزبان ذخیره می‌شوند. کلیدها و پسوردهای تولیدی در lab/runtime/ می‌مانند.
-- فایل‌های محلی، خروجی JSON، نسخهٔ پشتیبان و محتوای کامل docker inspect را منتشر نکنید. دسترسی root یا Docker امکان مشاهدهٔ اسرار را دارد.
+- نام کاربری و پسورد PIA در `lab/.env` روی میزبان ذخیره می‌شوند. کلیدها و پسوردهای تولیدی در `lab/runtime/` می‌مانند.
+- فایل‌های محلی، خروجی JSON، نسخهٔ پشتیبان و محتوای کامل `docker inspect` را منتشر نکنید.
 - هیچ پل ارتباطی عمومی بدون احراز هویت برای تست نسازید. ترافیک UDP در این نسخه مسدود است.
-- بررسی سلامت، اتصال HTTPS را می‌سنجد. دسترسی به Gemini و وضعیت حساب را باید جداگانه با Guardian آزمایش کرد.
+- بررسی سلامت، اتصال HTTPS را می‌سنجد. دسترسی به سرویس‌های خاص را باید جداگانه آزمایش کرد.
 
 ## Development
 
-Run from lab/ with Python 3.10+ and Linux. No PIA credentials are required for offline tests.
+Run from `lab/` with Python 3.10+ and Linux. No PIA credentials or personal configs are required for offline tests (synthetic fixtures live in `lab/fixtures.py`).
 
 ```bash
 python3 -m unittest -v
 for script in *.sh; do bash -n "$script"; done
 ```
 
-CI also checks generated Compose and standalone Xray configurations. Review [AGENTS.md](AGENTS.md) before deploying.
+CI checks generated Compose, nftables syntax, standalone Xray validation (`legacy` and `flat`), `configure.py`, and host veth naming. Review [AGENTS.md](AGENTS.md) before deploying.

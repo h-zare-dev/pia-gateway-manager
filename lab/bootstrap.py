@@ -57,7 +57,8 @@ def install():
         else:
             # The latest release removed settings.servers. Choose a known
             # matching validation binary without replacing an installed one.
-            fmt=(load_config().get('routing') or {}).get('shadowsocks_format','legacy')
+            cfg = load_config() if (ROOT/'config.local.json').exists() else {}
+            fmt = (cfg.get('routing') or {}).get('shadowsocks_format','legacy')
             tag = os.environ.get('XRAY_RELEASE','v26.12.22' if fmt=='flat' else 'v26.11.9')
             if tag!='latest' and not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',tag):
                 raise ValueError('invalid XRAY_RELEASE')

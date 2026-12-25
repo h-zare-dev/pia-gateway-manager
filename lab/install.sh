@@ -3,6 +3,20 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 [[ $EUID == 0 && $PWD == /opt/pia-ss-lab/lab ]] || { echo 'Run as root from /opt/pia-ss-lab/lab'; exit 1; }
+spec="${PIA_CONFIG_SPEC:-}"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --spec)
+            [[ $# -ge 2 ]] || { echo 'Missing value for --spec'; exit 2; }
+            spec="$2"
+            shift 2
+            ;;
+        *)
+            echo "Unknown option: $1 (usage: bash install.sh [--spec <file>])"
+            exit 2
+            ;;
+    esac
+done
 for tool in python3 docker wg curl nsenter systemctl nft ip; do command -v "$tool" >/dev/null; done
 command -v ss-local >/dev/null || { echo 'Missing ss-local (shadowsocks-libev)'; exit 1; }
 docker compose version
@@ -13,10 +27,23 @@ if [[ ! -e runtime/active.json ]]; then
     [[ -z "$existing" ]] || { echo "Existing lab detected"; exit 1; }
 fi
 test -c /dev/net/tun
-[[ -e config.local.json ]] || install -m 600 config.direct.example.json config.local.json
+if [[ ! -e config.local.json ]]; then
+    if [[ -n "$spec" ]]; then
+        python3 configure.py --spec "$spec"
+    elif [[ -t 0 ]]; then
+        python3 configure.py
+    else
+        echo 'Missing config.local.json and no interactive TTY.'
+        echo 'Human: run "python3 configure.py" interactively.'
+        echo 'Agent/automation: run "python3 configure.py --print-schema" then "bash install.sh --spec <file>".'
+        exit 1
+    fi
+fi
+chmod 600 config.local.json
 python3 gateway.py plan
 python3 bootstrap.py
 if [[ ! -f .env ]]; then
+    [[ -t 0 ]] || { echo 'Missing .env (PIA_USER/PIA_PASS, mode 0600) and no interactive TTY.'; exit 1; }
     read -rp "PIA user: " user
     read -rsp "PIA password: " pass
     echo

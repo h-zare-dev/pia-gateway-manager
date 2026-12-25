@@ -1,18 +1,26 @@
 # Installation and operations
 
-[Persian overview](../README.md) · [Architecture reference](../docs/architecture.md) · [Agent checklist](../AGENTS.md) · [Default config](config.direct.example.json) · [Pooled config](config.kernel.example.json)
+[Persian overview](../README.md) · [Architecture reference](../docs/architecture.md) · [Agent checklist](../AGENTS.md)
 
-The lab runs one Gluetun container per slot on a single labeled shared bridge (`pia-ss-lab_shared`) with kernel `nftables` forwarding (`pia_gateway_kernel`) and unpublished Shadowsocks ports. Each slot has an independent WireGuard registration and local Shadowsocks password. Only the lab timer and ephemeral `ss-local` check processes run outside those containers. All instructions assume root, Linux and the `lab/` working directory.
+The lab runs one Gluetun container per slot on a single labeled shared bridge (`pia-ss-lab_shared`) with kernel `nftables` forwarding (`pia_gateway_kernel`) and unpublished Shadowsocks ports. Each slot has an independent WireGuard registration and local Shadowsocks password. Only the lab timer and ephemeral `ss-local` check processes run outside those containers. No country codes, port ranges, or subnets are hardcoded in the repository. All instructions assume root, Linux and the `lab/` working directory.
 
-## Three direct exits
+## Dual Human & AI-Agent Setup (`configure.py`)
 
-Fresh installs select `config.direct.example.json`. Set `direct: true` only with
-kernel networking. Without an explicit routing strategy it still requires one
-slot per enabled country. The existing field
-`balancer_port` is the production port for compatibility. It and the Guardian
-test port both select the slot directly. No balancer or observatory is emitted.
-For a fresh ten-slot deployment explicitly copy `config.kernel.example.json`
-instead. Existing local configurations keep their behavior.
+Both humans and AI agents share the exact same validation engine in `lab/configure.py`:
+
+- **Human (interactive TTY):** run `bash install.sh` (or `python3 configure.py`). It queries live PIA countries, prompts for routing strategy, countries, replicas, optional sparse `slots`, port starts, RFC1918 subnet/gateway, cipher, Xray Shadowsocks schema (`legacy` / `flat`), and opt-in features, checks port/subnet collisions, prints a review summary, and writes `lab/config.local.json` (`0600`).
+- **AI Agent / Automation (non-interactive):** discover valid inputs and generate `config.local.json` without TTY prompts or hidden defaults:
+  1. `python3 configure.py --countries --json` (live country codes & endpoint counts)
+  2. `python3 configure.py --print-schema` (canonical placeholder spec)
+  3. `python3 configure.py --spec /path/to/spec.json --check-only --json` (validate only)
+  4. `bash install.sh --spec /path/to/spec.json` (or `PIA_CONFIG_SPEC=/path/to/spec.json bash install.sh`)
+  5. Direct CLI flags are also supported: `python3 configure.py --strategy <direct|leastLoad|roundRobin> --country <CC>:<REPLICAS>:<BALANCER>:<TEST_START>:<SS_START>:<PROBE_START>[:SLOTS] --subnet <RFC1918_CIDR> --gateway <GATEWAY_IP> --json`.
+
+If `config.local.json` is missing and `install.sh` is invoked without a TTY and without `--spec`, it exits cleanly instead of copying any hardcoded defaults.
+
+## Direct and pooled routing modes
+
+Set `direct: true` (default). `routing.strategy: "direct"` requires one slot per enabled country. The existing field `balancer_port` is the production port for compatibility; it and the Guardian test port both select the slot directly with no balancer or observatory emitted. For multi-slot countries, set `routing.strategy` to `"leastLoad"` or `"roundRobin"`. Existing local configurations keep their behavior.
 
 Install the `ss-local` executable (shadowsocks-libev) before staging. Check that
 the package has not enabled any unrelated services. Each check starts one
@@ -189,25 +197,25 @@ Use a fresh directory. For a PR checkout, select the reviewed branch or commit e
 git clone https://github.com/h-zare-dev/pia-gateway-manager.git /opt/pia-ss-lab
 cd /opt/pia-ss-lab/lab
 python3 -m unittest -v
-test -e config.local.json || install -m 600 config.direct.example.json config.local.json
-python3 gateway.py countries
-python3 gateway.py plan
+# Human interactive install (prompts for countries, ports, subnet & PIA credentials):
 bash install.sh
+# Or AI agent / automated non-interactive install (with .env pre-provisioned at mode 0600):
+# bash install.sh --spec /secure/config.spec.json
 bash stage.sh --first
 python3 gateway.py status
 ```
 
-The installer validates the desired settings and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the explicitly selected or schema-compatible pinned stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
+The installer validates the desired settings via `configure.py` (when `config.local.json` is absent) and checks PIA's live list. It keeps an existing executable lab/xray. Otherwise bootstrap.py fetches the explicitly selected or schema-compatible pinned stable XTLS/Xray-core release for Linux amd64 or arm64, checks the GitHub asset SHA-256 digest and executable version, then installs it with mode 0700. This verifies consistency with GitHub metadata, not an independent publisher signature. Missing digests or incompatible architectures stop installation. To use a reviewed binary, set XRAY_SOURCE=/absolute/trusted/xray before the initial installation. To pin an official version set XRAY_RELEASE to its stable v-prefixed release tag. The existing binary takes precedence. No running Xray binary is replaced.
 
-Enter credentials interactively without recording the terminal. Alternatively, provision lab/.env with mode 0600, literal PIA_USER and PIA_PASS lines, no shell quoting. Do not copy the pilot credentials or keys. Treat Docker access as privileged. The installer enables pia-ss-lab.timer. It does not enroll any new slots. Stage checks the existing node identity and samples CPU and RAM around each slot. The first slot is DK if enabled, otherwise the first configured country.
+Enter credentials interactively without recording the terminal. Alternatively, provision lab/.env with mode 0600, literal PIA_USER and PIA_PASS lines, no shell quoting. Do not copy credentials or keys from other hosts. Treat Docker access as privileged. The installer enables pia-ss-lab.timer. It does not enroll any new slots. Stage checks the existing node identity and samples CPU and RAM around each slot. The first slot is the first configured slot in `runtime/applied.json`.
 
 Check the first exit, kernel interface and host health before expanding. Substitute the correct service name for a custom layout.
 
 ```bash
-cid=$(docker ps -q --filter label=com.docker.compose.project=pia-ss-lab --filter label=com.docker.compose.service=pia-it-02)
+cid=$(docker ps -q --filter label=com.docker.compose.project=pia-ss-lab --filter label=com.docker.compose.service=<slot-tag>)
 pid=$(docker inspect -f '{{.State.Pid}}' "$cid")
 nsenter -t "$pid" -n ip -d link show type wireguard
-python3 gateway.py status pia-it-02
+python3 gateway.py status <slot-tag>
 bash stage.sh
 python3 gateway.py status
 systemctl list-timers --all pia-ss-lab.timer
@@ -241,13 +249,13 @@ Example country object to insert into the countries array after verifying availa
 
 ```json
 {
-  "country": "JP",
+  "country": "<ISO2_CODE>",
   "enabled": true,
   "replicas": 2,
-  "balancer_port": 2006,
-  "test_port_start": 26001,
-  "shadowsocks_port_start": 19051,
-  "probe_port_start": 39051
+  "balancer_port": "<PRODUCTION_TCP_PORT>",
+  "test_port_start": "<TEST_PORT_START>",
+  "shadowsocks_port_start": "<SS_PORT_START>",
+  "probe_port_start": "<PROBE_PORT_START>"
 }
 ```
 
@@ -273,8 +281,8 @@ runtime/ports.csv provides the mapping. runtime/test.json is a standalone **loop
 ```
 
 ```bash
-curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:21002 https://1.1.1.1/cdn-cgi/trace
-curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:2001 https://1.1.1.1/cdn-cgi/trace
+curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:<test-port> https://1.1.1.1/cdn-cgi/trace
+curl -q -fsS --noproxy '' --max-time 12 --socks5-hostname 127.0.0.1:<balancer-port> https://1.1.1.1/cdn-cgi/trace
 ```
 
 For pooled profiles allow time for observation before checking the balancer. Stop only the foreground test with Ctrl+C. Repeat for each slot and country. LeastLoad uses observed quality, not byte counts. BLOCK is the default and explicit fallback. Verify no direct egress in an isolated all-down test. Existing TCP sessions can break on failure.
@@ -292,7 +300,7 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 
 - python3 gateway.py check is interval-gated. The manager tests HTTPS 204 over each real SS path, checks direct Internet before recovery, and attempts one due slot per cycle. It restarts that slot first, then tries registration and unused candidates. A single failed health check does not imply key expiry.
 - Additional management subcommands: `forward` (verify/restore managed bridge and `pia_gateway_kernel` nftables rules), `interfaces [tag...]` (list host veth names), `name-interfaces <tag...>` (apply opt-in `veth-<cc>-<nn>` naming), `restore-interfaces <tag...>` (restore original Docker veth names), and `remove` (tear down project containers and managed forwarding). See [docs/architecture.md](../docs/architecture.md#7-cli-reference-run-as-root-from-lab) for the full CLI and schema reference.
-- python3 gateway.py refresh pia-it-02 forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
+- python3 gateway.py refresh <slot-tag> forces one registration and can interrupt streams. Never refresh the entire fleet to fix one slot.
 - python3 gateway.py report summarizes the rolling last 72 hours and lifetime recovery counts. Private hourly logs in runtime/metrics include CPU, memory, country observations, endpoint, latency, handshake age and estimated tunnel throughput. Availability is sample-based. Gaps are not uptime. No customer load means no capacity benchmark.
 - Check systemctl status pia-ss-lab.timer and journalctl -u pia-ss-lab.service -n 40. Redact network details before sharing. Missing endpoints, invalid credentials and occupied ports require correcting the specific cause. Never disable TLS verification.
 - Back up old runtime and local settings before updating. Stop only the lab timer and wait for its current job to finish. Review and update the checkout, rerun install.sh, review plan, then stage pending slots. If the installer stops on destructive changes, review and explicitly apply them before rerunning it.
@@ -301,7 +309,7 @@ The template must contain exactly one VLESS_TCP_NOTLS_WIRE VLESS inbound protect
 
 ## Kernel forwarding
 
-For a fresh deployment use [config.direct.example.json](config.direct.example.json) (3 direct exits) or copy [config.kernel.example.json](config.kernel.example.json) (10-slot pooled `leastLoad`). The installer selects `config.direct.example.json` only when no local configuration exists. Never overwrite a production config with either example.
+For a fresh deployment run `python3 configure.py` interactively or pass `--spec <file>` / `--country` flags to generate `config.local.json`. Never overwrite an existing production config.
 
 - network.mode: kernel (required).
 - network.subnet and gateway: an unused RFC1918 IPv4 subnet and usable gateway.

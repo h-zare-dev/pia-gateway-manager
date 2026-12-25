@@ -11,6 +11,9 @@ jobs:
           cd lab
           python3 -m unittest -v
           for file in *.sh; do bash -n "$file"; done
+          python3 configure.py --offline --strategy direct \
+            --country XX:1:8001:8101:8201:8301 \
+            --subnet 10.77.0.0/27 --gateway 10.77.0.1 --json
           python3 gateway.py render
           docker compose -f runtime/compose.json config -q
       - name: Install verified standalone Xray
