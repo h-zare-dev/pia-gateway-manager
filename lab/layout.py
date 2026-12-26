@@ -360,8 +360,7 @@ def export_host_wg(items, mode='test', strategy='direct', panel_tests=True, udp=
         cfg['outbounds'].append({
             'tag': s.tag,
             'protocol': 'freedom',
-            'settings': {'domainStrategy': 'UseIPv4'},
-            'streamSettings': {'sockopt': {'mark': s.mark}},
+            'streamSettings': {'sockopt': {'mark': s.mark, 'domainStrategy': 'UseIPv4'}},
         })
         if mode != 'panel' or panel_tests:
             bind(s.test, s.tag)

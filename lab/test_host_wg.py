@@ -75,7 +75,8 @@ class HostWgTests(unittest.TestCase):
         self.assertEqual(panel['outbounds'][0]['protocol'], 'blackhole')
         for out in panel['outbounds'][1:]:
             self.assertEqual(out['protocol'], 'freedom')
-            self.assertEqual(out['settings']['domainStrategy'], 'UseIPv4')
+            self.assertNotIn('settings', out)
+            self.assertEqual(out['streamSettings']['sockopt']['domainStrategy'], 'UseIPv4')
             self.assertGreaterEqual(out['streamSettings']['sockopt']['mark'], 10001)
         self.assertEqual(panel['routing']['rules'][0]['ip'], ['geoip:private', '169.254.169.254/32'])
         self.assertEqual(panel['routing']['rules'][1], {
@@ -139,8 +140,12 @@ class HostWgTests(unittest.TestCase):
         }
         calls = []
 
+        stale_pub = _fake_key(11)
+
         def fake_run(args, data=None, timeout=30):
             calls.append((args, data))
+            if args[:3] == ['wg', 'show', slot.iface] and args[3:] == ['peers']:
+                return f'{stale_pub}\n{pub}\n'
             return ''
 
         with patch.object(host_wg, 'interface_exists', return_value=False), \
@@ -149,12 +154,13 @@ class HostWgTests(unittest.TestCase):
             host_wg.ensure_interface(slot, env_data, mtu=1280, keepalive=25)
 
         wg_calls = [(a, d) for a, d in calls if a[0] == 'wg']
-        self.assertEqual(len(wg_calls), 1)
+        self.assertEqual(len(wg_calls), 3)
         args, data = wg_calls[0]
         self.assertIn('/dev/stdin', args)
         self.assertNotIn(priv, args)
         self.assertEqual(data, priv + '\n')
         self.assertIn('0.0.0.0/0,::/0', args)
+        self.assertEqual(wg_calls[2][0], ['wg', 'set', slot.iface, 'peer', stale_pub, 'remove'])
         route_cmds = [a for a, _ in calls if a[:2] == ['ip', 'route']]
         self.assertIn(['ip', 'route', 'replace', 'blackhole', 'default', 'metric', '32767', 'table', '1001'], route_cmds)
         rule_cmds = [a for a, _ in calls if a[:3] == ['ip', 'rule', 'add']]
