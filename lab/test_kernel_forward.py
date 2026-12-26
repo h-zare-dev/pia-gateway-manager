@@ -51,7 +51,22 @@ class KernelTests(unittest.TestCase):
         self.assertIn('iifname "br-test" ip saddr 127.0.0.0/8 drop', source)
         self.assertIn('hook forward', source)
         self.assertIn('ct original ip daddr 127.0.0.1', source)
+        self.assertNotIn('udp dport', source)
         self.assertEqual(k.rules(self.net, list(reversed(self.items)), 'br-test')[0], digest)
+
+    def test_udp_rules_and_panel_export(self):
+        net = dict(self.net, udp=True)
+        digest_tcp, _ = k.rules(self.net, self.items, 'br-test')
+        digest_udp, source = k.rules(net, self.items, 'br-test')
+        self.assertNotEqual(digest_tcp, digest_udp)
+        self.assertEqual(source.count('udp dport'), 11)  # 10 dnat + 1 snat
+        panel = layout.export(self.items, {s.tag: 'synthetic' for s in self.items},
+                              'panel', strategy='leastLoad', udp=True)
+        self.assertFalse(any(r.get('network') == 'udp' and r.get('outboundTag') == 'BLOCK'
+                             for r in panel['routing']['rules']))
+        self.assertTrue(all(r.get('network') == 'tcp,udp' for r in panel['routing']['rules']))
+        with self.assertRaises(ValueError):
+            layout.slots(dict(self.cfg, network=dict(self.net, udp='yes')))
 
     def test_existing_network_ownership(self):
         info = {'Driver': 'bridge', 'EnableIPv6': False, 'Labels': {k.LABEL: '1'},

@@ -123,9 +123,11 @@ def network_settings(spec,items):
     net=spec.get('network')
     if not isinstance(net,dict):
         raise ValueError('kernel network configuration is required')
-    fields(net,'mode subnet gateway addresses')
+    fields({k:v for k,v in net.items() if k!='udp'},'mode subnet gateway addresses')
     if net['mode']!='kernel':
         raise ValueError('only kernel network mode is supported')
+    if type(net.get('udp',False)) is not bool:
+        raise ValueError('network.udp must be a boolean')
     if not isinstance(net['subnet'],str) or not isinstance(net['gateway'],str):
         raise ValueError('subnet and gateway must be IPv4 strings')
     subnet=ipaddress.IPv4Network(net['subnet'],strict=True)
@@ -184,7 +186,7 @@ def routing_settings(spec):
     return routing['strategy']
 
 
-def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', panel_tests=True, ss_format='legacy'):
+def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', panel_tests=True, ss_format='legacy', udp=False):
     """test = private loopback SOCKS, panel = merge fragment."""
     if mode not in ('test','panel') or not items:
         raise ValueError('invalid export')
@@ -199,7 +201,7 @@ def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', pane
 
     def bind(port, target, balanced=False):
         tag = f'local-{port}'
-        rule = dict(type='field', network='tcp')
+        rule = dict(type='field', network=('tcp,udp' if (mode=='panel' and udp) else 'tcp'))
         if mode == 'panel':
             rule.update(inboundTag=['VLESS_TCP_NOTLS_WIRE'],localPort=str(port))
         else:
@@ -239,7 +241,8 @@ def export(items, passwords, mode='test', cipher=METHOD, strategy='direct', pane
                                 interval='1m',sampling=4,timeout='5s',httpMethod='GET'))
     if mode=='panel':
         del cfg['inbounds'],cfg['log']
-        ports=sorted({s.balance for s in items} | ({s.test for s in items} if panel_tests else set()))
-        route['rules'].insert(0,dict(type='field',inboundTag=['VLESS_TCP_NOTLS_WIRE'],
-            network='udp',localPort=','.join(map(str,ports)),outboundTag='BLOCK'))
+        if not udp:
+            ports=sorted({s.balance for s in items} | ({s.test for s in items} if panel_tests else set()))
+            route['rules'].insert(0,dict(type='field',inboundTag=['VLESS_TCP_NOTLS_WIRE'],
+                network='udp',localPort=','.join(map(str,ports)),outboundTag='BLOCK'))
     return cfg

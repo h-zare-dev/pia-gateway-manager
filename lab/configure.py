@@ -38,6 +38,7 @@ SCHEMA_TEMPLATE = {
         'subnet': '<RFC1918_CIDR>',
         'gateway': '<GATEWAY_IP>',
         'addresses': {'pia-<cc>-01': '<SLOT_IP>'},
+        'udp': False,
     },
     'direct': True,
     'routing': {
@@ -167,7 +168,7 @@ def build_config(raw_spec, available=None, check_routes=False):
     if not isinstance(net, dict) or not net.get('subnet') or not net.get('gateway'):
         raise ValueError('network.subnet and network.gateway are required')
     # Build preliminary slot list using a temporary valid address map after port checks.
-    temp_net = {'mode': 'kernel', 'subnet': net['subnet'], 'gateway': net['gateway'], 'addresses': {}}
+    temp_net = {'mode': 'kernel', 'subnet': net['subnet'], 'gateway': net['gateway'], 'addresses': {}, 'udp': bool(net.get('udp', False))}
     subnet = ipaddress.IPv4Network(net['subnet'], strict=True)
     if check_routes:
         check_subnet_free(subnet)
@@ -314,6 +315,7 @@ def interactive_spec(available=None):
     cipher = prompt_choice('Shadowsocks cipher', CIPHERS, METHOD)
     ss_format = prompt_choice('Xray Shadowsocks outbound format (legacy=26.11.9, flat=26.12.22)', ('legacy', 'flat'), 'legacy')
     include_test = prompt_bool('Export per-slot test_port rules in panel.json?', True)
+    udp_enabled = prompt_bool('Forward UDP alongside TCP through Shadowsocks?', False)
     if_names = prompt_bool('Enable experimental host veth naming (veth-<cc>-<nn>)?', False)
     q_enabled = prompt_bool('Enable opt-in traffic-aware quality recovery?', False)
     spec = {
@@ -321,7 +323,7 @@ def interactive_spec(available=None):
         'shadowsocks': {'cipher': cipher},
         'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
         'countries': countries,
-        'network': {'mode': 'kernel', 'subnet': subnet_str, 'gateway': gateway_str},
+        'network': {'mode': 'kernel', 'subnet': subnet_str, 'gateway': gateway_str, 'udp': udp_enabled},
         'direct': True,
         'routing': {
             'strategy': strategy,
@@ -421,6 +423,7 @@ def main(argv=None):
     ap.add_argument('--cipher', choices=CIPHERS, default=METHOD)
     ap.add_argument('--ss-format', choices=('legacy', 'flat'), default='legacy')
     ap.add_argument('--include-test-ports', action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument('--udp', action='store_true', help='Forward UDP alongside TCP in kernel nftables and panel export.')
     ap.add_argument('--interface-names', action='store_true')
     ap.add_argument('--offline', action='store_true', help='Skip live PIA endpoint check and host route overlap check.')
     ap.add_argument('--output', default=str(LOCAL), help='Output path (default: lab/config.local.json).')
@@ -466,7 +469,7 @@ def main(argv=None):
             'shadowsocks': {'cipher': args.cipher},
             'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
             'countries': [parse_country_arg(item) for item in args.country],
-            'network': {'mode': 'kernel', 'subnet': args.subnet, 'gateway': args.gateway},
+            'network': {'mode': 'kernel', 'subnet': args.subnet, 'gateway': args.gateway, 'udp': args.udp},
             'direct': True,
             'routing': {
                 'strategy': args.strategy,

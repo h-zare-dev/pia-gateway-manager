@@ -66,11 +66,19 @@ def ensure_network(net,create=False):
 
 
 def rules(net,items,bridge):
-    """Only loopback TCP is translated; routed ingress and spoofed loopback are blocked."""
+    """Only loopback traffic is translated; routed ingress and spoofed loopback are blocked."""
     pairs=sorted((s.ss,net['addresses'][s.tag]) for s in items)
+    udp=bool(net.get('udp',False))
     fingerprint=hashlib.sha256(json.dumps([net,pairs,bridge],sort_keys=True).encode()).hexdigest()
-    dnat='\n'.join(f'  ip daddr 127.0.0.1 tcp dport {port} counter dnat to {ip}:8388' for port,ip in pairs)
+    dnat_lines=[f'  ip daddr 127.0.0.1 tcp dport {port} counter dnat to {ip}:8388' for port,ip in pairs]
+    if udp:
+        dnat_lines+=[f'  ip daddr 127.0.0.1 udp dport {port} counter dnat to {ip}:8388' for port,ip in pairs]
+    dnat='\n'.join(dnat_lines)
     subnet=net['subnet']
+    snat_lines=[f'  oifname "{bridge}" ip saddr 127.0.0.1 ip daddr {subnet} tcp dport 8388 ct original ip daddr 127.0.0.1 snat to {net["gateway"]}']
+    if udp:
+        snat_lines.append(f'  oifname "{bridge}" ip saddr 127.0.0.1 ip daddr {subnet} udp dport 8388 ct original ip daddr 127.0.0.1 snat to {net["gateway"]}')
+    snat='\n'.join(snat_lines)
     return fingerprint,f'''add table ip {TABLE}
 delete table ip {TABLE}
 table ip {TABLE} {{
@@ -89,7 +97,7 @@ table ip {TABLE} {{
  }}
  chain local_snat {{
   type nat hook postrouting priority 90; policy accept;
-  oifname "{bridge}" ip saddr 127.0.0.1 ip daddr {subnet} tcp dport 8388 ct original ip daddr 127.0.0.1 snat to {net['gateway']}
+{snat}
  }}
 }}
 '''

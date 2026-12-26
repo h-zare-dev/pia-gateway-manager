@@ -18,7 +18,7 @@ def build(template, fragment, items):
         raise ValueError('Encrypted VLESS, TLS or REALITY required')
     permitted={p for s in items for p in (s.test,s.balance)}
     ports=sorted({int(r['localPort']) for r in fragment['routing']['rules']
-                  if r.get('network')=='tcp' and 'localPort' in r})
+                  if 'tcp' in r.get('network','') and 'localPort' in r})
     if not {s.balance for s in items}<=set(ports)<=permitted:
         raise ValueError('invalid or missing panel route ports')
     inbound['port']=','.join(map(str,ports))

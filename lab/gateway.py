@@ -70,7 +70,8 @@ def render(items,folder=None):
         save(folder/(mode+'.json'),export(items,passwords,mode,
             SETTINGS['shadowsocks']['cipher'],strategy=routing_settings(SETTINGS),
             panel_tests=(SETTINGS.get('routing') or {}).get('include_test_ports',True),
-            ss_format=(SETTINGS.get('routing') or {}).get('shadowsocks_format','legacy')))
+            ss_format=(SETTINGS.get('routing') or {}).get('shadowsocks_format','legacy'),
+            udp=bool(SETTINGS.get('network',{}).get('udp',False))))
     write(folder/'ports.csv','country,balancer,test,ss,tag\n'+''.join(
         f'{s.cc},{s.balance},{s.test},{s.ss},{s.tag}\n' for s in items))
 

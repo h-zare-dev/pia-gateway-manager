@@ -118,7 +118,7 @@ Only `lab/config.local.json` is operator-managed and created via `configure.py` 
 | `healthcheck.interval` | Integer `15..3600` (default `60`) | Minimum seconds between check cycles |
 | `healthcheck.failure_threshold` | Integer `1..100` (default `3`) | Consecutive failures before recovery |
 | `healthcheck.cooldown` | Integer `0..86400` (default `900`) | Seconds before retrying recovery after failure |
-| `network` | `{mode: "kernel", subnet, gateway, addresses}` | Required. `subnet` must be strict RFC1918 IPv4; `addresses` maps every enabled `pia-<cc>-<nn>` tag to a unique usable IP (excluding network, broadcast, and gateway) |
+| `network` | `{mode: "kernel", subnet, gateway, addresses, udp?}` | Required. `subnet` must be strict RFC1918 IPv4; `addresses` maps every enabled `pia-<cc>-<nn>` tag to a unique usable IP (excluding network, broadcast, and gateway). Optional `udp: true` (default `false`) enables loopback UDP DNAT/SNAT on `:8388` alongside TCP and exports `network: "tcp,udp"` rules in `panel.json` (omitting the UDP `BLOCK` rule). |
 | `countries[]` | Non-empty list; at least one `enabled: true` | Supplied by the operator/agent at setup time |
 
 ### `countries[]` Entry Fields
