@@ -105,6 +105,7 @@ def _clear_slot_rules(slot):
         ['ip', 'rule', 'del', 'fwmark', str(slot.mark), 'priority', str(PRIO_MARK)],
         ['ip', 'rule', 'del', 'oif', slot.iface, 'priority', str(PRIO_OIF)],
         ['ip', 'rule', 'del', 'fwmark', str(slot.mark), 'priority', str(PRIO_PROHIBIT)],
+        ['ip', '-6', 'rule', 'del', 'fwmark', str(slot.mark), 'priority', str(PRIO_PROHIBIT)],
     ):
         while True:
             p = sp.run(cmd, capture_output=True, text=True, timeout=10)
@@ -119,6 +120,12 @@ def _ensure_routing(slot):
     run(['ip', 'rule', 'add', 'fwmark', str(slot.mark), 'table', str(slot.table), 'priority', str(PRIO_MARK)])
     run(['ip', 'rule', 'add', 'oif', slot.iface, 'table', str(slot.table), 'priority', str(PRIO_OIF)])
     run(['ip', 'rule', 'add', 'fwmark', str(slot.mark), 'prohibit', 'priority', str(PRIO_PROHIBIT)])
+    # Fail fast on IPv6 fwmark sockets so apps fall back to IPv4 immediately (no SYN retry lag).
+    if sp.run(['ip', '-6', 'rule', 'show'], capture_output=True, timeout=10).returncode == 0:
+        sp.run(
+            ['ip', '-6', 'rule', 'add', 'fwmark', str(slot.mark), 'prohibit', 'priority', str(PRIO_PROHIBIT)],
+            capture_output=True, timeout=10,
+        )
 
 
 def interface_exists(iface):
