@@ -24,6 +24,10 @@ def build(template, fragment, items):
     inbound['port']=','.join(map(str,ports))
     if {s.tag for s in items}!={o['tag'] for o in fragment['outbounds'] if o['tag']!='BLOCK'}:
         raise ValueError('Render the current layout first')
+    if any(o.get('protocol')=='freedom' for o in fragment['outbounds']):
+        balancers={b.get('tag') for b in fragment.get('routing',{}).get('balancers',[])}
+        if not fragment.get('dns') or 'balancer-pia-dns' not in balancers:
+            raise ValueError('host_wg panel fragment requires DoH dns and balancer-pia-dns')
     return dict(fragment,inbounds=[inbound],log={'loglevel':'warning'})
 
 

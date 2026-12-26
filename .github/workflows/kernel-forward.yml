@@ -83,6 +83,31 @@ jobs:
           python3 gateway.py render
           python3 bootstrap.py
           ./xray run -test -c runtime/test.json
+      - name: Validate direct host WireGuard (host_wg) mode
+        working-directory: lab
+        run: |
+          rm -rf runtime
+          python3 configure.py --offline --force --mode host_wg --strategy direct \
+            --country XX:1:8001:8101:10001:1001 \
+            --country YY:1:8002:8102:10002:1002 --json
+          python3 gateway.py render
+          test ! -e runtime/compose.json
+          test ! -e runtime/probe.json
+          ./xray run -test -c runtime/test.json
+          python3 - <<'PY'
+          from layout import load_config, slots
+          from host_wg import rules
+          from pathlib import Path
+          cfg=load_config()
+          Path('/tmp/pia-host-wg-test.nft').write_text(rules(cfg['network'],slots(cfg))[1])
+          PY
+          sudo unshare --net bash -euc 'nft -c -f /tmp/pia-host-wg-test.nft; nft -f /tmp/pia-host-wg-test.nft; nft -c -f /tmp/pia-host-wg-test.nft; nft -f /tmp/pia-host-wg-test.nft; nft list table inet pia_host_wg >/dev/null'
+          python3 configure.py --offline --force --mode host_wg --strategy roundRobin \
+            --country XX:2:8001:8101:10001:1001:1,3 \
+            --country YY:2:8002:8111:10011:1011 --json
+          python3 gateway.py render
+          test ! -e runtime/compose.json
+          ./xray run -test -c runtime/test.json
       - name: Canary host-veth naming on disposable Docker endpoint
         working-directory: lab
         run: |

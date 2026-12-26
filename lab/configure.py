@@ -12,10 +12,49 @@ from pathlib import Path
 import sys
 
 import kernel_forward
-from layout import CIPHERS, LOCAL, METHOD, ROOT, routing_settings, slots
+from layout import CIPHERS, LOCAL, METHOD, ROOT, is_host_wg, routing_settings, slots
 import pia
 import preflight
 import quality
+
+HOST_WG_SCHEMA_TEMPLATE = {
+    'wireguard': {'mtu': 1280, 'keepalive': 25},
+    'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
+    'countries': [
+        {
+            'country': '<ISO2_CODE>',
+            'enabled': True,
+            'replicas': 1,
+            'balancer_port': '<PRODUCTION_TCP_PORT>',
+            'test_port_start': '<TEST_PORT_START>',
+            'mark_start': '<FWMARK_START>',
+            'table_start': '<ROUTE_TABLE_START>',
+            'slots': [1],
+        }
+    ],
+    'network': {
+        'mode': 'host_wg',
+        'udp': True,
+        'dns_servers': ['https://1.1.1.1/dns-query'],
+    },
+    'routing': {
+        'strategy': 'direct | leastLoad | roundRobin',
+        'include_test_ports': True,
+    },
+    'quality': {
+        'enabled': False,
+        'download_mbps': quality.DEFAULTS['download_mbps'],
+        'upload_mbps': quality.DEFAULTS['upload_mbps'],
+        'interval': quality.DEFAULTS['interval'],
+        'retry_interval': quality.DEFAULTS['retry_interval'],
+        'failures': quality.DEFAULTS['failures'],
+        'cooldown': quality.DEFAULTS['cooldown'],
+        'latency_floor_ms': quality.DEFAULTS['latency_floor_ms'],
+        'jitter_ms': quality.DEFAULTS['jitter_ms'],
+        'countries': {},
+        'slots': {},
+    },
+}
 
 SCHEMA_TEMPLATE = {
     'wireguard': {'mtu': 1280, 'keepalive': 25},
@@ -119,11 +158,16 @@ def allocate_addresses(subnet_str, gateway_str, tags, existing=None):
     return dict(zip(tags, candidates))
 
 
-def parse_country_arg(raw):
-    """Format: CODE:REPLICAS:BALANCER:TEST_START:SS_START:PROBE_START[:SLOT1,SLOT2]"""
+def parse_country_arg(raw, host_mode=False):
+    """kernel: CODE:REPLICAS:BALANCER:TEST_START:SS_START:PROBE_START[:SLOTS]
+    host_wg: CODE:REPLICAS:BALANCER:TEST_START:MARK_START:TABLE_START[:SLOTS]
+    """
     parts = raw.split(':')
     if len(parts) not in (6, 7):
-        raise ValueError('expected CODE:REPLICAS:BALANCER:TEST_START:SS_START:PROBE_START[:SLOTS]')
+        fmt = ('CODE:REPLICAS:BALANCER:TEST_START:MARK_START:TABLE_START[:SLOTS]'
+               if host_mode else
+               'CODE:REPLICAS:BALANCER:TEST_START:SS_START:PROBE_START[:SLOTS]')
+        raise ValueError('expected ' + fmt)
     code = parts[0].strip().upper()
     row = dict(
         country=code,
@@ -131,9 +175,13 @@ def parse_country_arg(raw):
         replicas=int(parts[1]),
         balancer_port=int(parts[2]),
         test_port_start=int(parts[3]),
-        shadowsocks_port_start=int(parts[4]),
-        probe_port_start=int(parts[5]),
     )
+    if host_mode:
+        row['mark_start'] = int(parts[4])
+        row['table_start'] = int(parts[5])
+    else:
+        row['shadowsocks_port_start'] = int(parts[4])
+        row['probe_port_start'] = int(parts[5])
     if len(parts) == 7 and parts[6].strip():
         row['slots'] = [int(x) for x in parts[6].split(',') if x.strip()]
     return row
@@ -146,9 +194,37 @@ def build_config(raw_spec, available=None, check_routes=False):
     countries = raw_spec.get('countries')
     if not isinstance(countries, list) or not countries:
         raise ValueError('countries must be a non-empty list')
+    net = raw_spec.get('network')
+    host_mode = isinstance(net, dict) and net.get('mode') == 'host_wg'
     strategy = (raw_spec.get('routing') or {}).get('strategy', 'direct')
-    ss_format = (raw_spec.get('routing') or {}).get('shadowsocks_format', 'legacy')
     include_test = (raw_spec.get('routing') or {}).get('include_test_ports', True)
+    if host_mode:
+        host_net = {'mode': 'host_wg', 'udp': bool(net.get('udp', True))}
+        if 'dns_servers' in net:
+            host_net['dns_servers'] = net['dns_servers']
+        cfg = {
+            'wireguard': raw_spec.get('wireguard', {'mtu': 1280, 'keepalive': 25}),
+            'healthcheck': raw_spec.get('healthcheck', {'interval': 60, 'failure_threshold': 3, 'cooldown': 900}),
+            'countries': countries,
+            'network': host_net,
+            'routing': {
+                'strategy': strategy,
+                'include_test_ports': include_test,
+            },
+        }
+        if 'quality' in raw_spec:
+            cfg['quality'] = raw_spec['quality']
+        items = slots(cfg)
+        quality.settings(cfg)
+        routing_settings(cfg)
+        if available is not None:
+            for cc in sorted({s.cc for s in items}):
+                needed = sum(1 for s in items if s.cc == cc)
+                found = available.get(cc.upper(), 0)
+                if found < needed:
+                    raise ValueError(f'country {cc.upper()}: requested {needed} slot(s), only {found} eligible PIA endpoints')
+        return cfg, items
+    ss_format = (raw_spec.get('routing') or {}).get('shadowsocks_format', 'legacy')
     cfg = {
         'wireguard': raw_spec.get('wireguard', {'mtu': 1280, 'keepalive': 25}),
         'shadowsocks': raw_spec.get('shadowsocks', {'cipher': METHOD}),
@@ -164,7 +240,6 @@ def build_config(raw_spec, available=None, check_routes=False):
     }
     if 'quality' in raw_spec:
         cfg['quality'] = raw_spec['quality']
-    net = raw_spec.get('network')
     if not isinstance(net, dict) or not net.get('subnet') or not net.get('gateway'):
         raise ValueError('network.subnet and network.gateway are required')
     # Build preliminary slot list using a temporary valid address map after port checks.
@@ -244,10 +319,14 @@ def interactive_spec(available=None):
         print(f'Available PIA countries: {listing}')
     else:
         print('Offline mode: enter valid 2-letter ISO country codes supported by PIA.')
+    mode = prompt_choice('Network mode (kernel=Gluetun bridge, host_wg=direct kernel WireGuard)', ('kernel', 'host_wg'), 'kernel')
+    host_mode = mode == 'host_wg'
     strategy = prompt_choice('Routing strategy', ('direct', 'leastLoad', 'roundRobin'), 'direct')
     countries = []
     seen = set()
     used_ports = set()
+    used_marks = set()
+    used_tables = set()
     while True:
         code = input('Country code (2 letters, leave blank when done): ').strip().upper()
         if not code:
@@ -278,60 +357,98 @@ def interactive_spec(available=None):
             indices = list(range(1, replicas + 1))
         bal = prompt_int(f'Production/country port for {code} (balancer_port)', 1, 65535)
         test_start = prompt_int(f'Per-slot test port start for {code} (test_port_start)', 1, 65536 - max(indices))
-        ss_start = prompt_int(f'Private Shadowsocks port start for {code} (shadowsocks_port_start)', 1, 65536 - max(indices))
-        probe_start = prompt_int(f'Private ss-local probe port start for {code} (probe_port_start)', 1, 65536 - max(indices))
-        needed = {bal}
-        for n in indices:
-            i = n - 1
-            needed.update((test_start + i, ss_start + i, probe_start + i))
-        if len(needed) != 1 + 3 * len(indices) or needed & used_ports:
-            print('Port collision detected inside or across countries. Re-enter this country.')
-            continue
-        used_ports.update(needed)
-        seen.add(code)
-        row = dict(
-            country=code, enabled=True, replicas=replicas,
-            balancer_port=bal, test_port_start=test_start,
-            shadowsocks_port_start=ss_start, probe_port_start=probe_start,
-        )
+        if host_mode:
+            mark_start = prompt_int(f'WireGuard fwmark start for {code} (mark_start)', 1, 2_147_483_647 - max(indices))
+            table_start = prompt_int(f'Routing table start for {code} (table_start)', 100, 65535 - max(indices))
+            needed = {bal}
+            marks = set()
+            tables = set()
+            for n in indices:
+                i = n - 1
+                needed.add(test_start + i)
+                marks.add(mark_start + i)
+                tables.add(table_start + i)
+            if len(needed) != 1 + len(indices) or needed & used_ports:
+                print('Port collision detected inside or across countries. Re-enter this country.')
+                continue
+            if marks & used_marks or tables & used_tables or tables & {253, 254, 255}:
+                print('fwmark/table collision or reserved table (253-255). Re-enter this country.')
+                continue
+            used_ports.update(needed)
+            used_marks.update(marks)
+            used_tables.update(tables)
+            seen.add(code)
+            row = dict(
+                country=code, enabled=True, replicas=replicas,
+                balancer_port=bal, test_port_start=test_start,
+                mark_start=mark_start, table_start=table_start,
+            )
+        else:
+            ss_start = prompt_int(f'Private Shadowsocks port start for {code} (shadowsocks_port_start)', 1, 65536 - max(indices))
+            probe_start = prompt_int(f'Private ss-local probe port start for {code} (probe_port_start)', 1, 65536 - max(indices))
+            needed = {bal}
+            for n in indices:
+                i = n - 1
+                needed.update((test_start + i, ss_start + i, probe_start + i))
+            if len(needed) != 1 + 3 * len(indices) or needed & used_ports:
+                print('Port collision detected inside or across countries. Re-enter this country.')
+                continue
+            used_ports.update(needed)
+            seen.add(code)
+            row = dict(
+                country=code, enabled=True, replicas=replicas,
+                balancer_port=bal, test_port_start=test_start,
+                shadowsocks_port_start=ss_start, probe_port_start=probe_start,
+            )
         if raw_slots:
             row['slots'] = sorted(indices)
         countries.append(row)
-    while True:
-        subnet_str = input('Private RFC1918 subnet CIDR (e.g. an unused /27 in 10.0.0.0/8 or 192.168.0.0/16): ').strip()
-        gateway_str = input('Bridge gateway IP inside that subnet: ').strip()
-        try:
-            net = ipaddress.IPv4Network(subnet_str, strict=True)
-            gw = ipaddress.IPv4Address(gateway_str)
-            if not any(net.subnet_of(ipaddress.IPv4Network(r)) for r in ('192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12')):
-                raise ValueError('must be RFC1918')
-            if gw not in net or gw in (net.network_address, net.broadcast_address):
-                raise ValueError('gateway must be a usable host IP')
-            break
-        except ValueError as exc:
-            print(f'Invalid subnet/gateway: {exc}')
     mtu = prompt_int('WireGuard MTU', 1280, 1420, 1280)
     keepalive = prompt_int('WireGuard keepalive seconds', 1, 65535, 25)
-    cipher = prompt_choice('Shadowsocks cipher', CIPHERS, METHOD)
-    ss_format = prompt_choice('Xray Shadowsocks outbound format (legacy=26.11.9, flat=26.12.22)', ('legacy', 'flat'), 'legacy')
     include_test = prompt_bool('Export per-slot test_port rules in panel.json?', True)
-    udp_enabled = prompt_bool('Forward UDP alongside TCP through Shadowsocks?', False)
-    if_names = prompt_bool('Enable experimental host veth naming (veth-<cc>-<nn>)?', False)
+    if host_mode:
+        udp_enabled = prompt_bool('Forward UDP alongside TCP through host WireGuard?', True)
+        doh = input('DoH DNS URL routed over PIA [https://1.1.1.1/dns-query]: ').strip() or 'https://1.1.1.1/dns-query'
+        spec = {
+            'wireguard': {'mtu': mtu, 'keepalive': keepalive},
+            'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
+            'countries': countries,
+            'network': {'mode': 'host_wg', 'udp': udp_enabled, 'dns_servers': [doh]},
+            'routing': {'strategy': strategy, 'include_test_ports': include_test},
+        }
+    else:
+        while True:
+            subnet_str = input('Private RFC1918 subnet CIDR (e.g. an unused /27 in 10.0.0.0/8 or 192.168.0.0/16): ').strip()
+            gateway_str = input('Bridge gateway IP inside that subnet: ').strip()
+            try:
+                net = ipaddress.IPv4Network(subnet_str, strict=True)
+                gw = ipaddress.IPv4Address(gateway_str)
+                if not any(net.subnet_of(ipaddress.IPv4Network(r)) for r in ('192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12')):
+                    raise ValueError('must be RFC1918')
+                if gw not in net or gw in (net.network_address, net.broadcast_address):
+                    raise ValueError('gateway must be a usable host IP')
+                break
+            except ValueError as exc:
+                print(f'Invalid subnet/gateway: {exc}')
+        cipher = prompt_choice('Shadowsocks cipher', CIPHERS, METHOD)
+        ss_format = prompt_choice('Xray Shadowsocks outbound format (legacy=26.11.9, flat=26.12.22)', ('legacy', 'flat'), 'legacy')
+        udp_enabled = prompt_bool('Forward UDP alongside TCP through Shadowsocks?', False)
+        if_names = prompt_bool('Enable experimental host veth naming (veth-<cc>-<nn>)?', False)
+        spec = {
+            'wireguard': {'mtu': mtu, 'keepalive': keepalive},
+            'shadowsocks': {'cipher': cipher},
+            'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
+            'countries': countries,
+            'network': {'mode': 'kernel', 'subnet': subnet_str, 'gateway': gateway_str, 'udp': udp_enabled},
+            'direct': True,
+            'routing': {
+                'strategy': strategy,
+                'include_test_ports': include_test,
+                'shadowsocks_format': ss_format,
+            },
+            'interface_names': if_names,
+        }
     q_enabled = prompt_bool('Enable opt-in traffic-aware quality recovery?', False)
-    spec = {
-        'wireguard': {'mtu': mtu, 'keepalive': keepalive},
-        'shadowsocks': {'cipher': cipher},
-        'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
-        'countries': countries,
-        'network': {'mode': 'kernel', 'subnet': subnet_str, 'gateway': gateway_str, 'udp': udp_enabled},
-        'direct': True,
-        'routing': {
-            'strategy': strategy,
-            'include_test_ports': include_test,
-            'shadowsocks_format': ss_format,
-        },
-        'interface_names': if_names,
-    }
     if q_enabled:
         base_dl = prompt_int('Quality default download Mbps', 1, 10000, quality.DEFAULTS['download_mbps'])
         base_ul = prompt_int('Quality default upload Mbps', 1, 10000, quality.DEFAULTS['upload_mbps'])
@@ -377,12 +494,37 @@ def interactive_spec(available=None):
 
 
 def summarize(cfg, items, output_path=None):
+    if is_host_wg(cfg):
+        return {
+            'ok': True,
+            'mode': 'host_wg',
+            'path': str(output_path) if output_path else None,
+            'strategy': routing_settings(cfg),
+            'include_test_ports': (cfg.get('routing') or {}).get('include_test_ports', True),
+            'udp': bool(cfg['network'].get('udp', True)),
+            'dns_servers': cfg['network'].get('dns_servers', ['https://1.1.1.1/dns-query']),
+            'slot_count': len(items),
+            'slots': [
+                {
+                    'tag': s.tag,
+                    'country': s.cc.upper(),
+                    'iface': s.iface,
+                    'balancer_port': s.balance,
+                    'test_port': s.test,
+                    'mark': s.mark,
+                    'table': s.table,
+                }
+                for s in items
+            ],
+        }
     return {
         'ok': True,
+        'mode': 'kernel',
         'path': str(output_path) if output_path else None,
         'strategy': routing_settings(cfg),
         'shadowsocks_format': (cfg.get('routing') or {}).get('shadowsocks_format', 'legacy'),
         'include_test_ports': (cfg.get('routing') or {}).get('include_test_ports', True),
+        'udp': bool(cfg['network'].get('udp', False)),
         'interface_names': bool(cfg.get('interface_names', False)),
         'subnet': cfg['network']['subnet'],
         'gateway': cfg['network']['gateway'],
@@ -403,7 +545,13 @@ def summarize(cfg, items, output_path=None):
 
 
 def print_human_summary(summary):
-    print(f"\nStrategy: {summary['strategy']} | SS format: {summary['shadowsocks_format']} | Subnet: {summary['subnet']} (gw {summary['gateway']})")
+    if summary.get('mode') == 'host_wg':
+        print(f"\nMode: host_wg | Strategy: {summary['strategy']} | UDP: {summary['udp']} | DNS: {','.join(summary['dns_servers'])}")
+        print(f"Slots ({summary['slot_count']}):")
+        for row in summary['slots']:
+            print(f"  {row['tag']} ({row['country']}): iface={row['iface']} prod={row['balancer_port']} test={row['test_port']} mark={row['mark']} table={row['table']}")
+        return
+    print(f"\nMode: kernel | Strategy: {summary['strategy']} | SS format: {summary['shadowsocks_format']} | Subnet: {summary['subnet']} (gw {summary['gateway']})")
     print(f"Slots ({summary['slot_count']}):")
     for row in summary['slots']:
         print(f"  {row['tag']} ({row['country']}): ip={row['ip']} prod={row['balancer_port']} test={row['test_port']} ss={row['ss_port']} probe={row['probe_port']}")
@@ -411,19 +559,21 @@ def print_human_summary(summary):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Configure pia-ss-lab interactively (humans) or via --spec / flags (agents).')
+    ap.add_argument('--mode', choices=('kernel', 'host_wg'), default='kernel', help='Network mode: Gluetun bridge (kernel) or direct host kernel WireGuard (host_wg).')
     ap.add_argument('--print-schema', action='store_true', help='Print placeholder JSON schema for --spec and exit.')
     ap.add_argument('--countries', action='store_true', help='List live eligible PIA country codes and exit.')
     ap.add_argument('--spec', help='JSON spec file path, or "-" for stdin (non-interactive mode).')
-    ap.add_argument('--country', action='append', default=[], help='CODE:REPLICAS:BALANCER:TEST_START:SS_START:PROBE_START[:SLOTS]')
+    ap.add_argument('--country', action='append', default=[], help='kernel: CC:REP:BAL:TEST:SS:PROBE[:SLOTS] | host_wg: CC:REP:BAL:TEST:MARK:TABLE[:SLOTS]')
     ap.add_argument('--strategy', choices=('direct', 'leastLoad', 'roundRobin'), default='direct')
-    ap.add_argument('--subnet', help='RFC1918 IPv4 CIDR for the shared bridge.')
-    ap.add_argument('--gateway', help='Usable gateway IPv4 inside --subnet.')
+    ap.add_argument('--subnet', help='RFC1918 IPv4 CIDR for the shared bridge (kernel mode).')
+    ap.add_argument('--gateway', help='Usable gateway IPv4 inside --subnet (kernel mode).')
+    ap.add_argument('--dns-server', action='append', default=[], help='DoH https:// URL routed over PIA (host_wg mode; repeatable).')
     ap.add_argument('--mtu', type=int, default=1280)
     ap.add_argument('--keepalive', type=int, default=25)
     ap.add_argument('--cipher', choices=CIPHERS, default=METHOD)
     ap.add_argument('--ss-format', choices=('legacy', 'flat'), default='legacy')
     ap.add_argument('--include-test-ports', action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument('--udp', action='store_true', help='Forward UDP alongside TCP in kernel nftables and panel export.')
+    ap.add_argument('--udp', action=argparse.BooleanOptionalAction, default=None, help='Forward UDP alongside TCP (default: true for host_wg, false for kernel).')
     ap.add_argument('--interface-names', action='store_true')
     ap.add_argument('--offline', action='store_true', help='Skip live PIA endpoint check and host route overlap check.')
     ap.add_argument('--output', default=str(LOCAL), help='Output path (default: lab/config.local.json).')
@@ -434,7 +584,7 @@ def main(argv=None):
 
     os.umask(0o077)
     if args.print_schema:
-        print(json.dumps(SCHEMA_TEMPLATE, indent=2))
+        print(json.dumps(HOST_WG_SCHEMA_TEMPLATE if args.mode == 'host_wg' else SCHEMA_TEMPLATE, indent=2))
         return 0
 
     available = None
@@ -462,22 +612,35 @@ def main(argv=None):
         raw = sys.stdin.read() if args.spec == '-' else Path(args.spec).read_text()
         spec = json.loads(raw)
     elif args.country:
-        if not args.subnet or not args.gateway:
-            ap.error('--subnet and --gateway are required with --country')
-        spec = {
-            'wireguard': {'mtu': args.mtu, 'keepalive': args.keepalive},
-            'shadowsocks': {'cipher': args.cipher},
-            'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
-            'countries': [parse_country_arg(item) for item in args.country],
-            'network': {'mode': 'kernel', 'subnet': args.subnet, 'gateway': args.gateway, 'udp': args.udp},
-            'direct': True,
-            'routing': {
-                'strategy': args.strategy,
-                'include_test_ports': args.include_test_ports,
-                'shadowsocks_format': args.ss_format,
-            },
-            'interface_names': args.interface_names,
-        }
+        host_mode = args.mode == 'host_wg'
+        if host_mode:
+            host_net = {'mode': 'host_wg', 'udp': True if args.udp is None else args.udp}
+            if args.dns_server:
+                host_net['dns_servers'] = args.dns_server
+            spec = {
+                'wireguard': {'mtu': args.mtu, 'keepalive': args.keepalive},
+                'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
+                'countries': [parse_country_arg(item, host_mode=True) for item in args.country],
+                'network': host_net,
+                'routing': {'strategy': args.strategy, 'include_test_ports': args.include_test_ports},
+            }
+        else:
+            if not args.subnet or not args.gateway:
+                ap.error('--subnet and --gateway are required with --country in kernel mode')
+            spec = {
+                'wireguard': {'mtu': args.mtu, 'keepalive': args.keepalive},
+                'shadowsocks': {'cipher': args.cipher},
+                'healthcheck': {'interval': 60, 'failure_threshold': 3, 'cooldown': 900},
+                'countries': [parse_country_arg(item, host_mode=False) for item in args.country],
+                'network': {'mode': 'kernel', 'subnet': args.subnet, 'gateway': args.gateway, 'udp': bool(args.udp)},
+                'direct': True,
+                'routing': {
+                    'strategy': args.strategy,
+                    'include_test_ports': args.include_test_ports,
+                    'shadowsocks_format': args.ss_format,
+                },
+                'interface_names': args.interface_names,
+            }
     else:
         if not sys.stdin.isatty():
             raise RuntimeError('No TTY for interactive setup. Pass --spec <file> or --country flags (see --print-schema).')
@@ -486,7 +649,7 @@ def main(argv=None):
     out_path = Path(args.output)
     cfg, items = build_config(spec, available=available, check_routes=not args.offline)
     warnings = []
-    if not args.offline:
+    if not args.offline and not is_host_wg(cfg):
         bounds = preflight.ephemeral_range()
         if bounds:
             low, high = bounds

@@ -95,6 +95,15 @@ def check_ports(items, active):
         raise RuntimeError('Occupied internal ports: '+str(sorted(issues)))
 
 
+def check_host_wg_ports(items):
+    """Warn if public profile ports are already bound; host_wg has no internal SS/probe ports."""
+    public = {p for s in items for p in (s.test, s.balance)}
+    busy = sorted(p for p in public if not free(p))
+    if busy:
+        print('Profile-only ports in use. Do not start test.json or import:', busy)
+    return busy
+
+
 def changes(old, new, active):
     before, after = old['services'],new['services']
     return (sorted(t for t in active if t not in after),

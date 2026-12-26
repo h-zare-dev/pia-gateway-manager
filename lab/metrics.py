@@ -20,7 +20,7 @@ def cpu():
     return sum(v),v[3]+v[4],v[6],v[7]
 
 
-def record(folder,items,latency,state,read,env):
+def record(folder,items,latency,state,read,env,host_mode=False):
     now=int(time.time())
     d=folder/'metrics'
     d.mkdir(exist_ok=True,mode=0o700)
@@ -28,16 +28,18 @@ def record(folder,items,latency,state,read,env):
         if p.stat().st_mtime < now-72*3600:
             p.unlink()
     first=cpu()
-    fmt='{{.Label "com.docker.compose.service"}} {{.ID}}'
-    lines=command('docker','ps','--filter','label=com.docker.compose.project=pia-ss-lab',
-                  '--format',fmt).splitlines()
-    ids=dict(x.split() for x in lines if len(x.split())==2)
+    ids={}
     stats={}
-    if ids:
-        for line in command('docker','stats','--no-stream','--format',
-                '{{.ID}} {{.CPUPerc}} {{.MemUsage}}',*ids.values()).splitlines():
-            fields=line.split()
-            if len(fields)>=3:stats[fields[0]]=fields[1:3]
+    if not host_mode:
+        fmt='{{.Label "com.docker.compose.service"}} {{.ID}}'
+        lines=command('docker','ps','--filter','label=com.docker.compose.project=pia-ss-lab',
+                      '--format',fmt).splitlines()
+        ids=dict(x.split() for x in lines if len(x.split())==2)
+        if ids:
+            for line in command('docker','stats','--no-stream','--format',
+                    '{{.ID}} {{.CPUPerc}} {{.MemUsage}}',*ids.values()).splitlines():
+                fields=line.split()
+                if len(fields)>=3:stats[fields[0]]=fields[1:3]
     last=cpu()
     delta=[a-b for a,b in zip(last,first)]
     mem={x.split(':')[0]:int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines()
@@ -49,31 +51,53 @@ def record(folder,items,latency,state,read,env):
     prev=d/'previous'
     old=json.loads(prev.read_text()) if prev.exists() else {}
     counters={}
+    host_wg=None
+    if host_mode:
+        import host_wg as _host_wg
+        host_wg=_host_wg
     for s in items:
         st=state(s)
-        cid=ids.get(s.tag)
         item=dict(ok=latency[s] is not None,ms=latency[s],exit=st.get('ip'),
             country=st.get('country'),failures=st['fails'],recoveries=st['recoveries'],
-            last_recovery_s=st.get('duration'),container=stats.get(cid),
+            last_recovery_s=st.get('duration'),container=stats.get(ids.get(s.tag)),
             endpoint=read(env(s)).get('WIREGUARD_ENDPOINT_IP'))
         row['tunnels'][s.tag]=item
-        if not cid:continue
-        info=command('docker','inspect','-f','{{.State.Pid}} {{.RestartCount}}',cid).split()
-        if len(info)!=2 or int(info[0])<2:continue
-        item['restarts']=int(info[1])
-        prefix=['nsenter','-t',info[0],'-n','--','wg','show','tun0']
-        x=command(*prefix,'transfer').split()
-        h=command(*prefix,'latest-handshakes').split()
-        if len(h)==2 and int(h[1]):item['handshake_age']=now-int(h[1])
-        if len(x)==3:
-            rx,tx=map(int,x[1:])
-            counters[cid]=[now,rx,tx,info[0],info[1]]
-            if cid in old and len(old[cid])==5:
-                t,a,b,pid,restarts=old[cid]
-                if now>t and rx>=a and tx>=b and [pid,restarts]==info:
-                    item['rx_mbps']=round(8*(rx-a)/(now-t)/1e6,3)
-                    item['tx_mbps']=round(8*(tx-b)/(now-t)/1e6,3)
-                    item['mbps']=round(item['rx_mbps']+item['tx_mbps'],3)
+        if host_mode:
+            item['restarts']=0
+            age=host_wg.handshake_age(s.iface,now)
+            if age is not None:
+                item['handshake_age']=age
+            xfer=host_wg.transfer(s.iface)
+            if xfer is not None:
+                rx,tx=xfer
+                idx=host_wg.ifindex(s.iface) or s.iface
+                key=s.iface
+                counters[key]=[now,rx,tx,'host',idx]
+                if key in old and len(old[key])==5:
+                    t,a,b,kind,old_idx=old[key]
+                    if now>t and rx>=a and tx>=b and kind=='host' and old_idx==idx:
+                        item['rx_mbps']=round(8*(rx-a)/(now-t)/1e6,3)
+                        item['tx_mbps']=round(8*(tx-b)/(now-t)/1e6,3)
+                        item['mbps']=round(item['rx_mbps']+item['tx_mbps'],3)
+        else:
+            cid=ids.get(s.tag)
+            if not cid:continue
+            info=command('docker','inspect','-f','{{.State.Pid}} {{.RestartCount}}',cid).split()
+            if len(info)!=2 or int(info[0])<2:continue
+            item['restarts']=int(info[1])
+            prefix=['nsenter','-t',info[0],'-n','--','wg','show','tun0']
+            x=command(*prefix,'transfer').split()
+            h=command(*prefix,'latest-handshakes').split()
+            if len(h)==2 and int(h[1]):item['handshake_age']=now-int(h[1])
+            if len(x)==3:
+                rx,tx=map(int,x[1:])
+                counters[cid]=[now,rx,tx,info[0],info[1]]
+                if cid in old and len(old[cid])==5:
+                    t,a,b,pid,restarts=old[cid]
+                    if now>t and rx>=a and tx>=b and [pid,restarts]==info:
+                        item['rx_mbps']=round(8*(rx-a)/(now-t)/1e6,3)
+                        item['tx_mbps']=round(8*(tx-b)/(now-t)/1e6,3)
+                        item['mbps']=round(item['rx_mbps']+item['tx_mbps'],3)
         if 'quality' in st:
             item['quality']={k:v for k,v in st['quality'].items() if k in
                 ('last_test','results','last_reason','last_result','last_attempt')}
