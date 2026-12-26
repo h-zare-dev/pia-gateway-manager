@@ -148,6 +148,11 @@ def ensure_interface(slot, env_data, mtu=1280, keepalive=25):
         ],
         data=priv + '\n',
     )
+    # Remove any prior peer public keys left behind after rotation so transfer/handshake stay 1-line.
+    peers = run(['wg', 'show', slot.iface, 'peers']).split()
+    for old_pub in peers:
+        if old_pub != pub:
+            run(['wg', 'set', slot.iface, 'peer', old_pub, 'remove'])
     run(['ip', 'link', 'set', 'dev', slot.iface, 'mtu', str(mtu)])
     run(['ip', 'addr', 'flush', 'dev', slot.iface, 'scope', 'global'])
     run(['ip', 'addr', 'add', peer_ip, 'dev', slot.iface])
