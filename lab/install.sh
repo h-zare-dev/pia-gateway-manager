@@ -17,16 +17,9 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-for tool in python3 docker wg curl nsenter systemctl nft ip; do command -v "$tool" >/dev/null; done
-command -v ss-local >/dev/null || { echo 'Missing ss-local (shadowsocks-libev)'; exit 1; }
-docker compose version
+for tool in python3 wg curl systemctl nft ip; do command -v "$tool" >/dev/null; done
 python3 -c "import sys; assert sys.version_info >= (3,10)"
 [[ -z "${LAB_XRAY:-}" ]] || { echo "Use XRAY_SOURCE for installation"; exit 1; }
-if [[ ! -e runtime/active.json ]]; then
-    existing=$(docker ps -aq --filter label=com.docker.compose.project=pia-ss-lab)
-    [[ -z "$existing" ]] || { echo "Existing lab detected"; exit 1; }
-fi
-test -c /dev/net/tun
 if [[ ! -e config.local.json ]]; then
     if [[ -n "$spec" ]]; then
         python3 configure.py --spec "$spec"
@@ -40,6 +33,20 @@ if [[ ! -e config.local.json ]]; then
     fi
 fi
 chmod 600 config.local.json
+mode=$(python3 -c "import json; print((json.load(open('config.local.json')).get('network') or {}).get('mode', 'kernel'))")
+if [[ "$mode" == "kernel" ]]; then
+    for tool in docker nsenter; do command -v "$tool" >/dev/null; done
+    command -v ss-local >/dev/null || { echo 'Missing ss-local (shadowsocks-libev)'; exit 1; }
+    docker compose version
+    if [[ ! -e runtime/active.json ]]; then
+        existing=$(docker ps -aq --filter label=com.docker.compose.project=pia-ss-lab)
+        [[ -z "$existing" ]] || { echo "Existing lab detected"; exit 1; }
+    fi
+    test -c /dev/net/tun
+elif [[ "$mode" != "host_wg" ]]; then
+    echo "Unsupported network.mode: $mode"
+    exit 1
+fi
 python3 gateway.py plan
 python3 bootstrap.py
 if [[ ! -f .env ]]; then

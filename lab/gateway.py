@@ -2,7 +2,7 @@
 """Isolated PIA lab controller. Python 3.10+, Linux, no pip dependencies."""
 import argparse
 import tempfile
-from preflight import changes, check_ports
+from preflight import changes, check_host_wg_ports, check_ports
 from layout import load_config
 import concurrent.futures
 import contextlib
@@ -15,7 +15,9 @@ import subprocess as sp
 import sys
 import time
 
+import layout
 from layout import ROOT, PROJECT, slots, compose, export, network_settings, routing_settings
+import host_wg
 import kernel_forward
 import direct_check
 import quality
@@ -58,8 +60,33 @@ def model(items):
                    network=network_settings(SETTINGS,items))
 
 
+def is_host_wg():
+    return layout.is_host_wg(SETTINGS)
+
+
+def doh_url():
+    servers = (SETTINGS or {}).get('network', {}).get('dns_servers') or ['https://1.1.1.1/dns-query']
+    return servers[0]
+
+
+class _NullClient:
+    def poll(self):
+        return None
+
+
 def render(items,folder=None):
     folder=folder or D
+    if is_host_wg():
+        net=network_settings(SETTINGS,items)
+        for mode in ('test','panel'):
+            save(folder/(mode+'.json'),layout.export_host_wg(
+                items,mode,strategy=routing_settings(SETTINGS),
+                panel_tests=(SETTINGS.get('routing') or {}).get('include_test_ports',True),
+                udp=bool(net.get('udp',True)),
+                dns_servers=net.get('dns_servers')))
+        write(folder/'ports.csv','country,balancer,test,mark,table,iface,tag\n'+''.join(
+            f'{s.cc},{s.balance},{s.test},{s.mark},{s.table},{s.iface},{s.tag}\n' for s in items))
+        return
     passwords={}
     for s in items:
         if not (folder/env(s).name).exists():
@@ -77,17 +104,23 @@ def render(items,folder=None):
 
 
 def validate(folder=D):
-    dc('config','-q',folder=folder)
+    if not is_host_wg():
+        dc('config','-q',folder=folder)
     run([XRAY,'run','-test','-c',str(folder/'test.json')])
 
 
 @contextlib.contextmanager
 def checker(folder=D, selected=None):
+    if is_host_wg():
+        yield _NullClient()
+        return
     with direct_check.clients(selected or ALL,folder,SETTINGS['shadowsocks']['cipher'],read) as clients:
         yield clients
 
 
 def fetch(s,url):
+    if is_host_wg():
+        return host_wg.fetch(s,url,doh_url=doh_url())
     return direct_check.fetch(s,SETTINGS['network']['addresses'][s.tag],url)
 
 
@@ -119,7 +152,7 @@ def choices(s, pool, current, others):
 
 
 def name_slot(s):
-    if not SETTINGS.get('interface_names',False):
+    if is_host_wg() or not SETTINGS.get('interface_names',False):
         return True
     try:
         # Naming is opt-in. If it affects health, restore Docker's original name.
@@ -139,7 +172,8 @@ def name_slot(s):
 
 
 def register(s, excluded=None, validate_candidate=None, on_failure=None):
-    existing=read(env(s))
+    host_mode=is_host_wg()
+    existing=read(env(s)) if env(s).exists() else {}
     current=existing.get('WIREGUARD_ENDPOINT_IP')
     used={read(env(t)).get('WIREGUARD_ENDPOINT_IP') for t in ALL
           if t.cc==s.cc and t!=s and env(t).exists()}
@@ -152,7 +186,7 @@ def register(s, excluded=None, validate_candidate=None, on_failure=None):
     if not ca.exists():
         write(ca,pia.curl([pia.CA_URL]).decode('ascii'))
     token=pia.auth()
-    original=env(s).read_text()
+    original=env(s).read_text() if env(s).exists() else None
     changed=False
     accepted=False
     try:
@@ -165,9 +199,14 @@ def register(s, excluded=None, validate_candidate=None, on_failure=None):
                     '--cacert',str(ca),'--get','--data-urlencode','pt@-',
                     '--data-urlencode','pubkey='+pub,f'https://{cn}:1337/addKey'],token.encode()))
                 fresh=pia.config(ip,private,reply)
-                write(env(s),fresh+'SHADOWSOCKS_PASSWORD='+existing['SHADOWSOCKS_PASSWORD']+'\n')
-                changed=True
-                dc('up','-d','--no-deps','--force-recreate',s.tag)
+                if host_mode:
+                    write(env(s),fresh)
+                    changed=True
+                    host_wg.ensure_interface(s,read(env(s)),**SETTINGS['wireguard'])
+                else:
+                    write(env(s),fresh+'SHADOWSOCKS_PASSWORD='+existing['SHADOWSOCKS_PASSWORD']+'\n')
+                    changed=True
+                    dc('up','-d','--no-deps','--force-recreate',s.tag)
                 if ready(s) and exit_info(s)[1]==s.cc.upper() and (
                         validate_candidate is None or validate_candidate(s)):
                     name_slot(s)
@@ -182,18 +221,34 @@ def register(s, excluded=None, validate_candidate=None, on_failure=None):
         return False
     finally:
         if changed and not accepted:
-            write(env(s),original)
-            if current and current not in used:
-                dc('up','-d','--no-deps','--force-recreate',s.tag)
+            if original is not None:
+                write(env(s),original)
+            else:
+                env(s).unlink(missing_ok=True)
+            if current and current not in used and original is not None:
+                if host_mode:
+                    host_wg.ensure_interface(s,read(env(s)),**SETTINGS['wireguard'])
+                else:
+                    dc('up','-d','--no-deps','--force-recreate',s.tag)
                 if ready(s) and exit_info(s)[1]==s.cc.upper():
                     name_slot(s)
                 else:
                     print(s.tag,'rollback connectivity unverified',flush=True)
             else:
-                dc('rm','-sf',s.tag)
+                if host_mode:
+                    host_wg.remove_interface(s)
+                else:
+                    dc('rm','-sf',s.tag)
 
 
 def ready(s):
+    if is_host_wg():
+        deadline=time.monotonic()+30
+        while time.monotonic()<deadline:
+            time.sleep(2)
+            if host_wg.interface_exists(s.iface) and probe(s) is not None:
+                return True
+        return False
     # A successful request alone does not mean Docker has finished startup.
     deadline=time.monotonic()+60
     while time.monotonic()<deadline:
@@ -219,13 +274,18 @@ def update(st,healthy,now):
 
 
 def recover(s):
-    if read(env(s)).get('WIREGUARD_ENDPOINT_IP'):
+    if (not is_host_wg() or env(s).exists()) and read(env(s)).get('WIREGUARD_ENDPOINT_IP'):
         try:
-            dc('restart',s.tag)
-            if ready(s):
-                name_slot(s)
-                return True
-        except (RuntimeError,sp.TimeoutExpired):
+            if is_host_wg():
+                host_wg.ensure_interface(s,read(env(s)),**SETTINGS['wireguard'])
+                if ready(s):
+                    return True
+            else:
+                dc('restart',s.tag)
+                if ready(s):
+                    name_slot(s)
+                    return True
+        except (RuntimeError,ValueError,sp.TimeoutExpired):
             pass
     return register(s)
 
@@ -244,13 +304,16 @@ def quality_check(selected,latency,child,config):
     cfg=quality.policy(config,s)
     st=state(s)
     q=st.setdefault('quality',{})
-    proxy='socks5h://127.0.0.1:'+str(s.probe)
-    cid=dc('ps','-q',s.tag)
+    host_mode=is_host_wg()
+    proxy=None if host_mode else 'socks5h://127.0.0.1:'+str(s.probe)
+    cid=None if host_mode else dc('ps','-q',s.tag)
+    iface=s.iface if host_mode else None
+    dh=doh_url() if host_mode else None
     results={}
     for direction,key in (('rx','download_mbps'),('tx','upload_mbps')):
         if child.poll() is not None:
             return 1
-        m=quality.measure(cid,proxy,direction,cfg)
+        m=quality.measure(cid,proxy,direction,cfg,iface=iface,doh_url=dh)
         control=None
         if quality.verdict(m,None,cfg[key])=='shared_or_unknown':
             control=quality.transfer(None,direction,cfg)
@@ -294,10 +357,11 @@ def quality_check(selected,latency,child,config):
         if ms is None or (latency_bad and ms>max(cfg['latency_floor_ms'],
                                                 latency[peer]*cfg['latency_factor'])):
             return False
-        new_cid=dc('ps','-q',candidate.tag)
+        new_cid=None if host_mode else dc('ps','-q',candidate.tag)
+        new_iface=candidate.iface if host_mode else None
         for direction,key in (('rx','download_mbps'),('tx','upload_mbps')):
             if results[direction]['verdict']=='bad':
-                measured=quality.measure(new_cid,proxy,direction,cfg)
+                measured=quality.measure(new_cid,proxy,direction,cfg,iface=new_iface,doh_url=dh)
                 if quality.verdict(measured,None,cfg[key])!='good':
                     return False
         return True
@@ -354,7 +418,7 @@ def cycle(selected,action,child):
     if action=='status':
         return int(failed)
     import metrics
-    metrics.record(D,selected,latency,state,read,env)
+    metrics.record(D,selected,latency,state,read,env,host_mode=is_host_wg())
     if due and pia.probe():
         # One recovery per check, fair ordering by cooldown.
         s=min(due,key=lambda x:state(x)['next'])
@@ -391,13 +455,98 @@ def inventory():
     return {cc:len(pia.candidates(data,cc)) for cc in sorted(codes) if len(cc)==2}
 
 
+def reconcile_host_wg(tags, action, confirm):
+    """Validate and apply direct host kernel WireGuard config without Docker."""
+    prior=load_config(D/'applied.json') if (D/'applied.json').exists() else None
+    if prior and not layout.is_host_wg(prior):
+        raise RuntimeError('live mode switch requires a separate migration')
+    old_map={s.tag:s for s in slots(prior)} if prior else {}
+    new_map={s.tag:s for s in ALL}
+    if tags:
+        if prior is None or set(tags)-old_map.keys():
+            raise RuntimeError('active deployment lacks applied state')
+        for tag in tags:
+            if tag in new_map and (new_map[tag].mark!=old_map[tag].mark or
+                                   new_map[tag].table!=old_map[tag].table):
+                raise RuntimeError('retain active host_wg fwmark and routing table')
+    removed=sorted(t for t in tags if t not in new_map)
+    changed=sorted(t for t in tags if t in new_map and prior and SETTINGS['wireguard']!=prior['wireguard'])
+    added=sorted(t for t in new_map if t not in tags)
+    print('Retire:',removed,'Recreate:',changed,'Pending enrollment:',added)
+    policy_only=(
+        prior is not None and not (removed or changed or added)
+        and {k:v for k,v in SETTINGS.items() if k not in ('healthcheck','quality')}
+            == {k:v for k,v in prior.items() if k not in ('healthcheck','quality')}
+    )
+    if policy_only:
+        print('Policy-only update (healthcheck/quality); no interfaces or ports affected.')
+        if action=='apply':
+            save(D/'applied.json',SETTINGS)
+            print('Configuration applied.')
+        return
+    check_host_wg_ports(ALL)
+    available=inventory()
+    for cc in sorted({s.cc for s in ALL}):
+        count=available.get(cc.upper(),0)
+        if count < sum(s.cc==cc for s in ALL):
+            raise RuntimeError(f'{cc}: only {count} eligible PIA endpoints')
+    if action=='plan':
+        return
+    if (removed or changed) and not confirm:
+        raise RuntimeError('Review plan and pass --confirm-changes to retire/recreate listed slots')
+    for s in ALL:
+        if s.tag in tags and (not env(s).is_file() or env(s).is_symlink()):
+            raise RuntimeError('Missing active secrets. Restore runtime backup.')
+    with tempfile.TemporaryDirectory(dir=D) as tmp:
+        tmp=Path(tmp)
+        for s in ALL:
+            if env(s).exists():
+                (tmp/env(s).name).symlink_to(env(s))
+        render(ALL,tmp)
+        validate(tmp)
+        attempted=[]
+        try:
+            host_wg.ensure_rules(SETTINGS['network'],ALL)
+            for tag in changed:
+                slot=new_map[tag]
+                peers=[s for s in ALL if s.cc==slot.cc and s.tag!=tag and s.tag in tags]
+                if not peers or not any(probe(s) is not None for s in peers):
+                    raise RuntimeError('no verified healthy peer: '+tag)
+                attempted.append(tag)
+                host_wg.ensure_interface(slot,read(env(slot)),**SETTINGS['wireguard'])
+                if not ready(slot):
+                    raise RuntimeError('failed health check: '+tag)
+        except Exception:
+            if prior:
+                host_wg.ensure_rules(prior['network'],slots(prior))
+                for tag in reversed(attempted):
+                    host_wg.ensure_interface(old_map[tag],read(env(old_map[tag])),**prior['wireguard'])
+            raise
+        for tag in removed:
+            host_wg.remove_interface(old_map[tag])
+            tags.remove(tag)
+            save(D/'active.json',tags)
+        for p in tmp.iterdir():
+            if not p.is_symlink():
+                p.replace(D/p.name)
+        for stale in ('compose.json','probe.json','pasarguard.json'):
+            (D/stale).unlink(missing_ok=True)
+        save(D/'applied.json',SETTINGS)
+    print('Configuration applied. Enroll pending slots using gateway.py start <tag> or stage.sh.')
+
+
 def reconcile(tags, action, confirm):
     """Validate a candidate separately, then change only affected lab services."""
+    if is_host_wg():
+        reconcile_host_wg(tags,action,confirm)
+        return
     previous = D/'compose.json'
     old = json.loads(previous.read_text()) if previous.exists() else {'services':{}}
     if set(tags)-old['services'].keys():
         raise RuntimeError('Missing prior Compose state. Restore runtime backup.')
     prior=load_config(D/'applied.json') if (D/'applied.json').exists() else None
+    if prior and layout.is_host_wg(prior):
+        raise RuntimeError('live mode switch requires a separate migration')
     net=network_settings(SETTINGS,ALL)
     if tags:
         if prior is None:
@@ -514,6 +663,10 @@ def execute(args,parser):
     if args.tags and action not in ('status','start','refresh','interfaces','name-interfaces','restore-interfaces'):
         parser.error('unexpected tags')
     if action=='remove':
+        if applied.exists() and layout.is_host_wg(load_config(applied)):
+            host_wg.remove_all(slots(load_config(applied)))
+            save(active,[])
+            return 0
         if (D/'compose.json').exists():
             dc('down')
         if applied.exists():
@@ -540,6 +693,19 @@ def execute(args,parser):
         raise RuntimeError('Run apply before managing slots')
     configure(load_config(applied))
     if action in ('interfaces','restore-interfaces'):
+        if is_host_wg():
+            if action=='restore-interfaces':
+                parser.error('restore-interfaces is not used in host_wg mode')
+            selected=[s for s in ALL if s.tag in (args.tags or tags)]
+            if set(args.tags)-{s.tag for s in selected} or set(args.tags)-set(tags):
+                parser.error('unknown or inactive slot')
+            failed=False
+            for s in selected:
+                ok=host_wg.interface_exists(s.iface)
+                if not ok:
+                    failed=True
+                print(s.tag,s.iface if ok else 'DOWN')
+            return int(failed)
         selected=[s for s in ALL if s.tag in (args.tags or tags)]
         if set(args.tags)-{s.tag for s in selected} or set(args.tags)-set(tags):
             parser.error('unknown or inactive slot')
@@ -555,14 +721,23 @@ def execute(args,parser):
             print(s.tag,item['name'] if item else 'DOWN')
         return int(failed)
     if action=='forward':
-        kernel_forward.ensure(SETTINGS,ALL)
+        if is_host_wg():
+            host_wg.ensure_rules(SETTINGS['network'],ALL)
+            for s in ALL:
+                if s.tag in tags and env(s).exists() and read(env(s)).get('WIREGUARD_ENDPOINT_IP'):
+                    host_wg.ensure_interface(s,read(env(s)),**SETTINGS['wireguard'])
+        else:
+            kernel_forward.ensure(SETTINGS,ALL)
         return 0
-    kernel_forward.ensure(SETTINGS,ALL)
+    if is_host_wg():
+        host_wg.ensure_rules(SETTINGS['network'],ALL)
+    else:
+        kernel_forward.ensure(SETTINGS,ALL)
     known={s.tag:s for s in ALL}
     if set(tags+args.tags)-known.keys():
         parser.error('unknown or removed slot')
-    if action=='name-interfaces' and (not args.tags or not SETTINGS.get('interface_names')):
-        parser.error('name-interfaces requires explicit tags and opt-in config')
+    if action=='name-interfaces' and (is_host_wg() or not args.tags or not SETTINGS.get('interface_names')):
+        parser.error('name-interfaces requires explicit tags and opt-in kernel config')
     if action=='refresh' and len(args.tags)!=1:
         parser.error('refresh requires exactly one tag')
     if action=='start' and not args.tags:
@@ -572,7 +747,10 @@ def execute(args,parser):
     selected=[known[t] for t in (args.tags or tags)]
     if not selected:return 0
     if action=='start':
-        check_ports(ALL,tags)
+        if is_host_wg():
+            check_host_wg_ports(ALL)
+        else:
+            check_ports(ALL,tags)
         selected=[s for s in selected if s.tag not in tags]
         if not selected:return 0
     if action=='check':
@@ -594,14 +772,18 @@ def execute(args,parser):
             if action=='refresh':
                 if not register(s):return 1
             else:
-                current=read(env(s)).get('WIREGUARD_ENDPOINT_IP')
+                current=read(env(s)).get('WIREGUARD_ENDPOINT_IP') if env(s).exists() else None
                 reserved={read(env(t)).get('WIREGUARD_ENDPOINT_IP') for t in ALL
-                          if t.cc==s.cc and t.tag in tags}
+                          if t.cc==s.cc and t.tag in tags and env(t).exists()}
                 if current and current not in reserved:
-                    dc('up','-d','--no-deps',s.tag)
-                    ok=ready(s)
-                    if ok:
-                        name_slot(s)
+                    if is_host_wg():
+                        host_wg.ensure_interface(s,read(env(s)),**SETTINGS['wireguard'])
+                        ok=ready(s)
+                    else:
+                        dc('up','-d','--no-deps',s.tag)
+                        ok=ready(s)
+                        if ok:
+                            name_slot(s)
                 else:
                     ok=False
                 if not ok and not register(s):return 1

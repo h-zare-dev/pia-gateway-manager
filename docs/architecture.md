@@ -23,6 +23,7 @@ For step-by-step installation and operational procedures, see [lab/README.md](..
     ├── configure.py                 # Dual human-interactive wizard & agent --spec / --json CLI
     ├── pia.py                       # Shared PIA API, WireGuard config, curl, atomic write & probe helpers
     ├── layout.py                    # Schema validation, slot expansion, Compose & Xray generators
+    ├── host_wg.py                   # Experimental direct host kernel WireGuard (inet pia_host_wg)
     ├── kernel_forward.py            # Managed shared bridge + nftables (pia_gateway_kernel) DNAT/SNAT
     ├── direct_check.py              # Ephemeral ss-local (fd config) + :8888 HTTP dual-path prober
     ├── gateway.py                   # Main controller CLI, serialized lock, recovery & staging logic
@@ -42,6 +43,7 @@ For step-by-step installation and operational procedures, see [lab/README.md](..
     ├── test_configure.py            # Interactive wizard, --spec, CLI flags & schema tests
     ├── test_config.py               # Config validation, port conflict, reconcile & rollback tests
     ├── test_direct.py               # Direct exit, kernel-only guard & dual-probe regression tests
+    ├── test_host_wg.py              # Direct host_wg backend, kill-switch, DoH DNS & stdin key tests
     ├── test_kernel_forward.py       # Kernel forwarding rules, sparse slots & foreign-table tests
     ├── test_lab.py                  # Controller, recovery, state, metrics & panel export tests
     └── test_quality.py              # Pooled direct, roundRobin, flat SS & quality policy tests
@@ -58,8 +60,8 @@ A single validation engine (`lab/configure.py`) serves both interactive human op
 | Capability | Human Operator | AI Agent / Automation |
 | :--- | :--- | :--- |
 | Discover available countries | Shown automatically inside the wizard | `python3 configure.py --countries --json` |
-| Inspect config schema | Guided step-by-step prompts | `python3 configure.py --print-schema` |
-| Provide countries, ports & subnet | Answered interactively on stdin | `--spec <file\|->` or `--country CODE:REPLICAS:BALANCER:TEST:SS:PROBE[:SLOTS] --subnet <CIDR> --gateway <IP>` |
+| Inspect config schema | Guided step-by-step prompts | `python3 configure.py --print-schema [--mode host_wg]` |
+| Provide countries, ports & subnet/marks | Answered interactively on stdin | `--spec <file\|->` or `--country` (`--mode kernel` uses `SS:PROBE --subnet --gateway`; `--mode host_wg` uses `MARK:TABLE`) |
 | Dry-run validation | Summary & `[Y/n]` confirmation before write | `--check-only --json` (non-zero exit on error) |
 | Install entry point | `bash install.sh` (launches wizard on TTY) | `bash install.sh --spec <file>` or `PIA_CONFIG_SPEC=<file> bash install.sh` |
 | Non-TTY safety | Prompts for `PIA_USER`/`PIA_PASS` on TTY | Fails explicitly if `config.local.json` or `.env` is missing without TTY |
@@ -102,6 +104,32 @@ Kernel WireGuard (tun0, MTU 1280–1420, keepalive 25s, kill-switch FIREWALL=on)
 
 `kernel_forward.py` intentionally refuses to coexist with an unmanaged shared bridge or an existing custom `pia_lab_forward` table to avoid overwriting custom production forwarding rules.
 
+### Experimental Direct Host Kernel WireGuard (`network.mode: "host_wg"`)
+
+To eliminate Gluetun containers, Shadowsocks encryption, and the loopback/veth hop, `network.mode: "host_wg"` binds each slot directly to a host kernel WireGuard interface (`wg-pia-<cc>-<nn>`) driven by `SO_MARK`:
+
+```text
+VLESS Client
+   │
+   ▼
+PasarGuard / Xray (host network, CAP_NET_ADMIN, inbound: VLESS_TCP_NOTLS_WIRE)
+   │  ├── Private / SSRF IPs (geoip:private + 169.254.169.254/32) ──► BLOCK
+   │  ├── DNS (DoH `pia-dns`, disableFallback: true) ──► `balancer-pia-dns` (roundRobin, fallbackTag: BLOCK)
+   │  ├── UDP (forwarded by default when `network.udp: true`, or BLOCK when `false`)
+   │  └── Country/test port ──► `freedom` outbound (`domainStrategy: UseIPv4`, `sockopt.mark: <mark>`)
+   ▼
+Policy routing (table `<table_id>`: default dev `wg-pia-<cc>-<nn>` + blackhole metric 32767)
+  ip rule: 10000 fwmark→table | 10010 oif→table | 11000 fwmark→prohibit
+  nftables `inet pia_host_wg` (guard_output kill-switch + IPv6 drop + masquerade + MSS clamp)
+   ▼
+Kernel WireGuard (`wg-pia-<cc>-<nn>`, MTU 1280–1420, key passed via stdin) ──► PIA Exit
+```
+
+- **Zero key/DNS/IPv6 leak:** private keys are fed via `wg set ... private-key /dev/stdin` (never in argv), `allowed-ips` is `0.0.0.0/0,::/0`, IPv6 egress on `wg-pia-*` is dropped, marked traffic leaving any other interface is dropped, and `pia-dns` routes DoH (`https://1.1.1.1/dns-query` by default; IP-literal recommended to avoid bootstrap loops) only through `balancer-pia-dns`.
+- **Fast rotation without Xray reload:** `gateway.py refresh <tag>` and `quality.py` update `wg-pia-<cc>-<nn>` in place via `wg set` + `ip addr flush/add` while keeping `mark` and `table` constant, so PasarGuard Xray does not reload when `peer_ip` or endpoints change.
+- **No coexistence with custom/Docker modes:** live switching between `kernel` and `host_wg` (or coexisting with `pia_lab_forward`) is refused. Host `net.ipv4.conf.all.rp_filter` must be `0` or `2` (loose) so asymmetric WireGuard replies are not dropped.
+- **Boot persistence:** `pia-ss-lab-forward.service` uses `Wants=docker.service` (not `Requires=`) and restores both `inet pia_host_wg` and active `wg-pia-*` interfaces via `gateway.py forward`.
+
 ---
 
 ## 4. Configuration Schema (`lab/config.local.json`)
@@ -118,7 +146,7 @@ Only `lab/config.local.json` is operator-managed and created via `configure.py` 
 | `healthcheck.interval` | Integer `15..3600` (default `60`) | Minimum seconds between check cycles |
 | `healthcheck.failure_threshold` | Integer `1..100` (default `3`) | Consecutive failures before recovery |
 | `healthcheck.cooldown` | Integer `0..86400` (default `900`) | Seconds before retrying recovery after failure |
-| `network` | `{mode: "kernel", subnet, gateway, addresses, udp?}` | Required. `subnet` must be strict RFC1918 IPv4; `addresses` maps every enabled `pia-<cc>-<nn>` tag to a unique usable IP (excluding network, broadcast, and gateway). Optional `udp: true` (default `false`) enables loopback UDP DNAT/SNAT on `:8388` alongside TCP and exports `network: "tcp,udp"` rules in `panel.json` (omitting the UDP `BLOCK` rule). |
+| `network` | `{mode: "kernel", subnet, gateway, addresses, udp?}` or `{mode: "host_wg", udp?, dns_servers?}` | Required. `kernel` requires strict RFC1918 `subnet`, `gateway`, and unique `addresses` (optional `udp`, default `false`). `host_wg` removes Docker/SS/bridge and uses per-country `mark_start`/`table_start` (excluding `253-255`), optional `udp` (default `true`), and optional `dns_servers` (`https://` DoH URLs, default `["https://1.1.1.1/dns-query"]`). |
 | `countries[]` | Non-empty list; at least one `enabled: true` | Supplied by the operator/agent at setup time |
 
 ### `countries[]` Entry Fields
@@ -131,8 +159,10 @@ Only `lab/config.local.json` is operator-managed and created via `configure.py` 
 | `slots` | *(Optional)* List of unique integers `1..99` of length `replicas`; allows sparse indices without renaming or rotating credentials |
 | `balancer_port` | Production port for the country (`1..65535`); direct port in `direct` mode |
 | `test_port_start` | Base port for per-slot direct/Guardian routes (`slot_port = start + (index - 1)`) |
-| `shadowsocks_port_start` | Base private loopback Shadowsocks port (`slot_port = start + (index - 1)`) |
-| `probe_port_start` | Base loopback transient `ss-local` checker port (`slot_port = start + (index - 1)`) |
+| `shadowsocks_port_start` | *(kernel only)* Base private loopback Shadowsocks port (`slot_port = start + (index - 1)`) |
+| `probe_port_start` | *(kernel only)* Base loopback transient `ss-local` checker port (`slot_port = start + (index - 1)`) |
+| `mark_start` | *(host_wg only)* Base WireGuard `fwmark` (`mark = start + (index - 1)`, unique positive 31-bit int) |
+| `table_start` | *(host_wg only)* Base routing table ID (`table = start + (index - 1)`, `100..65535`, excluding `253/254/255`) |
 
 All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `probe` must be disjoint and within `1..65535`.
 
@@ -247,4 +277,4 @@ python3 -m unittest -v
 for script in *.sh; do bash -n "$script"; done
 ```
 - **`.github/workflows/lab.yml`**: unit tests, shell syntax, `configure.py` synthetic direct render, `docker compose config -q`, pinned Xray download/verification, and `xray run -test` on `test.json`.
-- **`.github/workflows/kernel-forward.yml`**: synthetic direct & pooled renders via `configure.py`, `ss-local` smoke test, `nft -c` / apply / idempotency inside `unshare --net`, pooled `roundRobin` validation, explicit `flat` Shadowsocks validation on `Xray v26.12.22`, and a disposable Docker `interface_names` canary.
+- **`.github/workflows/kernel-forward.yml`**: synthetic direct & pooled renders via `configure.py`, `ss-local` smoke test, `nft -c` / apply / idempotency inside `unshare --net`, pooled `roundRobin` validation, explicit `flat` Shadowsocks validation on `Xray v26.12.22`, direct `host_wg` validation (`inet pia_host_wg` in `unshare --net` + Xray `direct`/`roundRobin`), and a disposable Docker `interface_names` canary.

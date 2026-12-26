@@ -2,7 +2,7 @@
 
 ## Scope and trust boundary
 
-Use lab/ as the self-contained gateway manager (project: pia-ss-lab). Legacy pilot files and the old published / auxiliary-Xray modes have been removed; only the managed shared-bridge kernel mode with dual HTTP + ephemeral `ss-local` probing is supported. Do not edit the checkout to fix an installation problem unless the operator explicitly asks for development work. Report the failing stage and sanitized evidence.
+Use lab/ as the self-contained gateway manager (project: pia-ss-lab). Legacy pilot files and the old published / auxiliary-Xray modes have been removed. Supported network modes are the default managed shared-bridge `kernel` mode (Gluetun + Shadowsocks + dual HTTP/ephemeral `ss-local` probing) and the experimental `host_wg` mode (direct host kernel WireGuard `wg-pia-<cc>-<nn>` + `inet pia_host_wg` + DoH `balancer-pia-dns`, no Docker/Shadowsocks). Do not switch modes live on an active deployment. Do not edit the checkout to fix an installation problem unless the operator explicitly asks for development work. Report the failing stage and sanitized evidence.
 
 The operator supplies the target host, SSH identity and deployment authorization separately. This repository grants no access. Check the SSH host key, hostname, address and approved Git revision. Do not copy SSH keys or use another host as a fallback. Never change PasarGuard, its Xray process or its published profile. A lab deployment ends before any panel import. Never reboot, restart Docker, flush firewall rules, change host routing or use global prune.
 
