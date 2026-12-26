@@ -148,10 +148,19 @@ class HostWgTests(unittest.TestCase):
                 return f'{stale_pub}\n{pub}\n'
             return ''
 
+        sp_calls = []
+
+        def fake_sp(args, capture_output=True, text=True, timeout=10):
+            sp_calls.append(args)
+            rc = 0 if args == ['ip', '-6', 'rule', 'show'] else 1
+            return type('P', (), {'returncode': rc})()
+
         with patch.object(host_wg, 'interface_exists', return_value=False), \
              patch.object(host_wg, 'run', side_effect=fake_run), \
-             patch.object(host_wg.sp, 'run', return_value=type('P', (), {'returncode': 1})()):
+             patch.object(host_wg.sp, 'run', side_effect=fake_sp):
             host_wg.ensure_interface(slot, env_data, mtu=1280, keepalive=25)
+
+        self.assertIn(['ip', '-6', 'rule', 'add', 'fwmark', '10001', 'prohibit', 'priority', '11000'], sp_calls)
 
         wg_calls = [(a, d) for a, d in calls if a[0] == 'wg']
         self.assertEqual(len(wg_calls), 3)
