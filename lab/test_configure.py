@@ -59,11 +59,12 @@ class ConfigureTests(unittest.TestCase):
 
     def test_interactive_wizard_prompts_user(self):
         answers = iter([
-            'leastLoad',
+            'kernel', 'leastLoad',
             'XX', '2', '2,3', '8001', '8101', '8201', '8301',
             '',
+            '', '', 'y',
             '10.77.0.0/27', '10.77.0.1',
-            '', '', '', 'legacy', 'y', 'n', 'n', 'n',
+            '', 'legacy', 'n', 'n', 'n',
             'y',
         ])
         with tempfile.TemporaryDirectory() as tmp, \

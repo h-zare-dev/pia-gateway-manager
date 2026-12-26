@@ -1,7 +1,7 @@
 [Unit]
 Description=PIA lab private kernel forwarding
-After=docker.service
-Requires=docker.service
+After=docker.service network-online.target
+Wants=docker.service network-online.target
 Before=pia-ss-lab.service
 [Service]
 Type=oneshot

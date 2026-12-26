@@ -346,6 +346,42 @@ slot IPs, SS ports and subnet when changing desired settings. Changes requiring
 recreation check a healthy peer first; existing sessions on the recreated tunnel
 can still reset. Remove only project-owned resources using uninstall.sh.
 
+## Experimental direct host kernel WireGuard (`network.mode: "host_wg"`)
+
+`host_wg` removes Gluetun, Shadowsocks, and the Docker bridge/veth hop. Each
+slot owns a host kernel interface `wg-pia-<cc>-<nn>`, a unique `fwmark`, and a
+routing table with a `blackhole` fallback + `prohibit` rule protected by
+`inet pia_host_wg` (`guard_output` kill-switch + IPv6 drop + masquerade + MSS
+clamp). Xray routes traffic with `freedom` + `sockopt.mark` and resolves DNS
+over HTTPS (`pia-dns`, `disableFallback: true`) through `balancer-pia-dns`.
+
+Configure with `python3 configure.py --mode host_wg` (interactive or `--spec` /
+`--country CC:REP:BAL:TEST:MARK:TABLE[:SLOTS]`). Docker and `ss-local` are not
+required in `host_wg` mode; `wireguard-tools` (`wg`), `nftables`, `iproute2`,
+`curl`, and `python3` are required. If a disposable test server does not run a
+PasarGuard `node` container, enroll slots directly with
+`python3 gateway.py start <tag>` instead of `bash stage.sh`.
+
+### Test-server verification checklist
+
+1. Confirm `sysctl net.ipv4.conf.all.rp_filter` is `0` or `2` (strict `1` drops
+   asymmetric WireGuard replies).
+2. Run `bash install.sh --spec <spec.json>` (or interactively), enroll slots,
+   and check `python3 gateway.py status` and `python3 gateway.py interfaces`.
+3. Verify exit IP/country and DNS egress (no host resolver leak): test
+   `o-o.myaddr.l.google.com` TXT through the tunnel / Xray inbound (or a
+   DoH check) and confirm the resolver belongs to the tunnel exit network.
+4. Fail-closed test on a disposable slot: bring `wg-pia-<cc>-<nn>` down (`ip link
+   set dev wg-pia-<cc>-<nn> down`) and confirm marked probes fail instead of
+   falling back to the host NIC.
+5. Rotation & rollback test: run `python3 gateway.py refresh <tag>` and confirm
+   the endpoint updates in place without touching PasarGuard Xray, and verify
+   `wg` private keys never appear in `ps`/`journalctl` or `lab/runtime/` modes
+   wider than `0600`.
+6. Reboot persistence: reboot the disposable host and verify
+   `pia-ss-lab-forward.service` restores `inet pia_host_wg` and active
+   `wg-pia-*` interfaces.
+
 PasarGuard memory tuning is a separate operator concern: the observed trial used
 Xray-only GOMEMLIMIT=2304MiB with GOGC unset on an 11.4 GiB host. It is a soft
 Go memory target, not a Linux RSS cap, and is not suitable as a universal default.

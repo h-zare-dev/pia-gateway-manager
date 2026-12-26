@@ -97,8 +97,18 @@ def command(args,timeout=5):
         return ''
 
 
-def sample(cid):
+def sample(cid, iface=None):
     """Read per-direction WG byte counters and identity. Unknown/reset is not zero."""
+    if iface:
+        raw=command(['wg','show',iface,'transfer']).split()
+        if len(raw)!=3 or not all(v.isdigit() for v in raw[1:]):
+            return None
+        try:
+            idx=Path(f'/sys/class/net/{iface}/ifindex').read_text().strip()
+        except OSError:
+            idx=iface
+        return dict(identity=f'host:{iface}:{idx}',ts=time.monotonic(),
+                    rx=int(raw[1]),tx=int(raw[2]))
     if not cid:
         return None
     info=command(['docker','inspect','-f','{{.Id}} {{.State.Pid}} {{.RestartCount}}',cid]).split()
@@ -120,13 +130,20 @@ def rates(before,after):
     return {k:8*(after[k]-before[k])/dt/1e6 for k in ('rx','tx')}
 
 
-def transfer(proxy,direction,cfg):
+def transfer(proxy,direction,cfg,iface=None,doh_url='https://1.1.1.1/dns-query'):
     """One bounded HTTPS transfer; no retries, redirects, proxy fallback or partial success."""
     size=cfg['download_bytes' if direction=='rx' else 'upload_bytes']
     args=['curl','-q','-fsS','--proto','=https','--connect-timeout','4',
           '--max-time',str(cfg['timeout']),'-o','/dev/null','-w',
           '%{http_code} %{size_download} %{size_upload} %{time_total}']
-    args+=['--noproxy','','--proxy',proxy] if proxy else ['--noproxy','*']
+    if iface:
+        args+=['--noproxy','*','--interface',iface]
+        if doh_url:
+            args+=['--doh-url',doh_url]
+    elif proxy:
+        args+=['--noproxy','','--proxy',proxy]
+    else:
+        args+=['--noproxy','*']
     url=f'https://speed.cloudflare.com/__down?bytes={size}' if direction=='rx' else 'https://speed.cloudflare.com/__up'
     body=None
     if direction=='tx':
@@ -145,10 +162,10 @@ def transfer(proxy,direction,cfg):
         return None
 
 
-def measure(cid,proxy,direction,cfg):
-    previous=sample(cid)
-    speed=transfer(proxy,direction,cfg)
-    actual=rates(previous,sample(cid))
+def measure(cid,proxy,direction,cfg,iface=None,doh_url='https://1.1.1.1/dns-query'):
+    previous=sample(cid,iface=iface)
+    speed=transfer(proxy,direction,cfg,iface=iface,doh_url=doh_url)
+    actual=rates(previous,sample(cid,iface=iface))
     # WG already contains the probe. Never add probe Mbps a second time.
     return dict(probe_mbps=speed, aggregate_mbps=actual[direction] if actual else None)
 
