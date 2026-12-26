@@ -49,6 +49,8 @@ class KernelTests(unittest.TestCase):
         self.assertIn('ip daddr 127.0.0.1 tcp dport 8021', source)
         self.assertIn('hook output priority -110', source)
         self.assertIn('iifname "br-test" ip saddr 127.0.0.0/8 drop', source)
+        self.assertIn('iifname "br-test" ip daddr 127.0.0.0/8 drop', source)
+        self.assertIn('iifname != "lo" ip daddr 127.0.0.1 tcp dport {', source)
         self.assertIn('hook forward', source)
         self.assertIn('ct original ip daddr 127.0.0.1', source)
         self.assertNotIn('udp dport', source)
@@ -59,7 +61,8 @@ class KernelTests(unittest.TestCase):
         digest_tcp, _ = k.rules(self.net, self.items, 'br-test')
         digest_udp, source = k.rules(net, self.items, 'br-test')
         self.assertNotEqual(digest_tcp, digest_udp)
-        self.assertEqual(source.count('udp dport'), 11)  # 10 dnat + 1 snat
+        self.assertEqual(source.count('udp dport'), 12)  # 1 guard + 10 dnat + 1 snat
+        self.assertIn('iifname != "lo" ip daddr 127.0.0.1 udp dport {', source)
         panel = layout.export(self.items, {s.tag: 'synthetic' for s in self.items},
                               'panel', strategy='leastLoad', udp=True)
         self.assertFalse(any(r.get('network') == 'udp' and r.get('outboundTag') == 'BLOCK'

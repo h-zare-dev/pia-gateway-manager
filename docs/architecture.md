@@ -171,7 +171,7 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
 - **Country balancer tag:** `balancer-pia-<cc>` (uniform lowercase 2-letter code; no hardcoded country-name map)
 - **Managed shared bridge:** `pia-ss-lab_shared`, labeled `io.pia-gateway-manager.kernel=1`, `enable_icc=false`, IPv6 disabled
 - **Managed nftables table:** `ip pia_gateway_kernel` with a SHA-256 comment fingerprint `pia-managed-<hex64>`
-  - `guard_loopback` (`prerouting -300`): drops packets from the bridge claiming source `127.0.0.0/8`
+  - `guard_loopback` (`prerouting -300`): drops packets from the bridge with source or destination `127.0.0.0/8`, and drops non-`lo` packets addressed to `127.0.0.1` on managed SS TCP (and UDP when `network.udp: true`) ports
   - `guard_forward` (`forward -5`): drops non-established/related traffic routed to the private subnet
   - `local_dnat` (`output -110`): translates `127.0.0.1:<ss_port>` TCP to `<slot_ip>:8388`
   - `local_snat` (`postrouting 90`): SNATs matched loopback traffic to the bridge gateway

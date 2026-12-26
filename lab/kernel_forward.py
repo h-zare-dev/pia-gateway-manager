@@ -66,10 +66,19 @@ def ensure_network(net,create=False):
 
 
 def rules(net,items,bridge):
-    """Only loopback traffic is translated; routed ingress and spoofed loopback are blocked."""
+    """Only loopback traffic is translated; routed ingress and spoofed/bridge loopback are blocked."""
     pairs=sorted((s.ss,net['addresses'][s.tag]) for s in items)
     udp=bool(net.get('udp',False))
-    fingerprint=hashlib.sha256(json.dumps([net,pairs,bridge],sort_keys=True).encode()).hexdigest()
+    ss_set=', '.join(str(port) for port,_ in pairs)
+    guard_lines=[
+        f'  iifname "{bridge}" ip saddr 127.0.0.0/8 drop',
+        f'  iifname "{bridge}" ip daddr 127.0.0.0/8 drop',
+        f'  iifname != "lo" ip daddr 127.0.0.1 tcp dport {{ {ss_set} }} drop',
+    ]
+    if udp:
+        guard_lines.append(f'  iifname != "lo" ip daddr 127.0.0.1 udp dport {{ {ss_set} }} drop')
+    guard='\n'.join(guard_lines)
+    fingerprint=hashlib.sha256(json.dumps(['v2',net,pairs,bridge],sort_keys=True).encode()).hexdigest()
     dnat_lines=[f'  ip daddr 127.0.0.1 tcp dport {port} counter dnat to {ip}:8388' for port,ip in pairs]
     if udp:
         dnat_lines+=[f'  ip daddr 127.0.0.1 udp dport {port} counter dnat to {ip}:8388' for port,ip in pairs]
@@ -85,7 +94,7 @@ table ip {TABLE} {{
  comment "pia-managed-{fingerprint}"
  chain guard_loopback {{
   type filter hook prerouting priority -300; policy accept;
-  iifname "{bridge}" ip saddr 127.0.0.0/8 drop
+{guard}
  }}
  chain guard_forward {{
   type filter hook forward priority -5; policy accept;
