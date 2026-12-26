@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Validate generated private bridge model
         working-directory: lab
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 -m unittest -v
           python3 configure.py --offline --strategy direct \
