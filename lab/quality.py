@@ -12,14 +12,16 @@ DEFAULTS = dict(enabled=False, download_mbps=150, upload_mbps=45,
                 download_bytes=20_000_000, upload_bytes=5_000_000,
                 interval=7200, retry_interval=900, failures=3, cooldown=7200,
                 blacklist_seconds=21600, latency_factor=3, jitter_ms=120,
-                latency_floor_ms=200, timeout=30, min_available_mib=2048)
+                latency_floor_ms=200, timeout=30, min_available_mib=2048,
+                max_cpu_percent=75)
 OVERRIDE_KEYS = {'download_mbps', 'upload_mbps', 'latency_floor_ms', 'jitter_ms'}
 LIMITS = dict(download_mbps=(1,10000), upload_mbps=(1,10000),
               download_bytes=(100_000,100_000_000), upload_bytes=(100_000,25_000_000),
               interval=(60,86400), retry_interval=(30,3600), failures=(2,10),
               cooldown=(60,86400), blacklist_seconds=(60,604800),
               latency_factor=(2,20), jitter_ms=(10,2000),
-              latency_floor_ms=(50,5000), timeout=(5,60), min_available_mib=(256,65536))
+              latency_floor_ms=(50,5000), timeout=(5,60), min_available_mib=(256,65536),
+              max_cpu_percent=(10,95))
 
 
 def _validate_override_map(mapping, allowed_keys, label):
@@ -84,7 +86,8 @@ def enough_resources(config):
         a=cpu()
         time.sleep(.25)
         b=cpu()
-        return b[0]>a[0] and (b[1]-a[1])>=.25*(b[0]-a[0])
+        min_idle=(100-config.get('max_cpu_percent',75))/100
+        return b[0]>a[0] and (b[1]-a[1])>=min_idle*(b[0]-a[0])
     except (OSError,ValueError,IndexError):
         return False
 

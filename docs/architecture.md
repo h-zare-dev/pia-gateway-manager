@@ -186,7 +186,7 @@ All enabled port ranges across `balancer_port`, `test`, `shadowsocks`, and `prob
 - `interval` (`60..86400`, default `7200`), `retry_interval` (`30..3600`, default `900`, must be `<= interval`)
 - `failures` (`2..10`, default `3`), `cooldown` (`60..86400`, default `7200`), `blacklist_seconds` (`60..604800`, default `21600`)
 - `latency_factor` (`2..20`, default `3`), `latency_floor_ms` (`50..5000`, default `200`), `jitter_ms` (`10..2000`, default `120`)
-- `timeout` (`5..60`, default `30`), `min_available_mib` (`256..65536`, default `2048`)
+- `timeout` (`5..60`, default `30`), `min_available_mib` (`256..65536`, default `2048`), `max_cpu_percent` (`10..95`, default `75` — skips speed tests whenever total host CPU exceeds this threshold)
 - `countries`: optional map keyed by lowercase enabled country code overriding `download_mbps`, `upload_mbps`, `latency_floor_ms`, or `jitter_ms`
 - `slots`: optional map keyed by enabled slot tag (`pia-<cc>-<nn>`) overriding the same four fields (precedence: **`slot → country → global`**)
 - **Relative jitter:** triggers only when consecutive RTT delta exceeds both `jitter_ms` **and** `25%` of the slot's median baseline RTT (prevents false triggers on long-haul/high-RTT links).
