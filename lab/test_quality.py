@@ -104,7 +104,8 @@ class Pooled(unittest.TestCase):
         bad['quality']['max_cpu_percent'] = 99
         with self.assertRaises(ValueError):
             quality.settings(bad)
-        # 50% busy CPU passes default 75% guard, but defers under max_cpu_percent=40.
+        # 50% busy CPU passes default 50% guard (inclusive), but defers under max_cpu_percent=40.
+        self.assertEqual(quality.DEFAULTS['max_cpu_percent'], 50)
         orig_read = Path.read_text
         stat_calls = [0]
 
