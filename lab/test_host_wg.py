@@ -289,6 +289,7 @@ class HostWgTests(unittest.TestCase):
              patch.object(host_wg, 'ifindex', return_value='7'), \
              patch.object(metrics, 'cpu', side_effect=[(100, 50, 0, 0), (200, 130, 0, 0), (200, 130, 0, 0), (300, 210, 0, 0)]), \
              patch.object(metrics.time, 'time', side_effect=[1000, 1010]), \
+             patch.object(metrics.time, 'sleep') as sleep, \
              patch.object(metrics, 'command', side_effect=AssertionError('docker must not be called')):
             metrics.record(Path(d), [slot], {slot: 15.0},
                            lambda _: {'fails': 0, 'recoveries': 0},
@@ -299,9 +300,63 @@ class HostWgTests(unittest.TestCase):
                            lambda _: {'WIREGUARD_ENDPOINT_IP': '198.51.100.1'},
                            lambda _: None, host_mode=True)
             lines = [json.loads(x) for x in next((Path(d) / 'metrics').glob('*.jsonl')).read_text().splitlines()]
+            self.assertEqual(lines[0]['cpu'], 20.0)
+            self.assertEqual(lines[1]['cpu'], 20.0)
             self.assertEqual(lines[1]['tunnels'][slot.tag]['rx_mbps'], 0.8)
             self.assertEqual(lines[1]['tunnels'][slot.tag]['tx_mbps'], 0.4)
             self.assertEqual(lines[1]['tunnels'][slot.tag]['handshake_age'], 12)
+            self.assertEqual(sleep.call_count, 2)
+
+    def test_host_mode_cpu_cross_tick_and_fallbacks(self):
+        import contextlib, io, time as real_time
+        cfg = fixtures.host_wg_direct_config()
+        slot = layout.slots(cfg)[0]
+        base_ts = int(real_time.time()) - 100
+        def rec(folder):
+            metrics.record(folder, [slot], {slot: 10.0},
+                           lambda _: {'fails': 0, 'recoveries': 0},
+                           lambda _: {'WIREGUARD_ENDPOINT_IP': '198.51.100.1'},
+                           lambda _: None, host_mode=True)
+        with tempfile.TemporaryDirectory() as d, \
+             patch.object(host_wg, 'transfer', return_value=None), \
+             patch.object(host_wg, 'handshake_age', return_value=5), \
+             patch.object(metrics, 'command', side_effect=AssertionError('docker must not be called')), \
+             patch.object(metrics.time, 'sleep') as sleep:
+            folder = Path(d)
+            # Cold start: no _cpu baseline -> brief sleep sample (20%).
+            with patch.object(metrics.time, 'time', return_value=base_ts), \
+                 patch.object(metrics, 'cpu', side_effect=[(100, 50, 0, 0), (200, 130, 0, 0)]):
+                rec(folder)
+            self.assertEqual(sleep.call_count, 1)
+            # Steady state (+15s): cross-tick delta without sleeping (40%).
+            with patch.object(metrics.time, 'time', return_value=base_ts + 15), \
+                 patch.object(metrics, 'cpu', side_effect=[(400, 250, 0, 0)]):
+                rec(folder)
+            self.assertEqual(sleep.call_count, 1)
+            # Stale baseline (+400s): falls back to brief sleep sample (25%).
+            with patch.object(metrics.time, 'time', return_value=base_ts + 415), \
+                 patch.object(metrics, 'cpu', side_effect=[(500, 300, 0, 0), (600, 375, 0, 0)]):
+                rec(folder)
+            self.assertEqual(sleep.call_count, 2)
+            # Counter reset (total decreased): falls back cleanly (10%).
+            with patch.object(metrics.time, 'time', return_value=base_ts + 430), \
+                 patch.object(metrics, 'cpu', side_effect=[(100, 50, 0, 0), (200, 140, 0, 0)]):
+                rec(folder)
+            self.assertEqual(sleep.call_count, 3)
+            # Corrupt baseline: falls back cleanly (30%).
+            prev = folder / 'metrics' / 'previous'
+            prev.write_text(json.dumps({'_cpu': [base_ts + 430, 'bad', 140, 'cpu']}))
+            with patch.object(metrics.time, 'time', return_value=base_ts + 445), \
+                 patch.object(metrics, 'cpu', side_effect=[(200, 140, 0, 0), (300, 210, 0, 0)]):
+                rec(folder)
+            self.assertEqual(sleep.call_count, 4)
+            rows = [json.loads(x) for p in sorted((folder / 'metrics').glob('*.jsonl'))
+                    for x in p.read_text().splitlines()]
+            self.assertEqual([r['cpu'] for r in rows], [20.0, 40.0, 25.0, 10.0, 30.0])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                metrics.report(folder)
+            self.assertIn('cpu samples 5 avg 25.0 p95 40.0 peak 40.0', buf.getvalue())
 
     def test_panel_profile_preserves_dns_and_rejects_missing(self):
         cfg = fixtures.host_wg_direct_config()

@@ -27,10 +27,29 @@ def record(folder,items,latency,state,read,env,host_mode=False):
     for p in d.glob('*.jsonl'):
         if p.stat().st_mtime < now-72*3600:
             p.unlink()
-    first=cpu()
+    prev=d/'previous'
+    old=json.loads(prev.read_text()) if prev.exists() else {}
+    counters={}
     ids={}
     stats={}
-    if not host_mode:
+    if host_mode:
+        # Use cross-tick /proc/stat deltas for accurate interval-averaged CPU
+        # without adding sleep on steady-state runs; fall back briefly on cold start.
+        cur=cpu()
+        prev_cpu=old.get('_cpu')
+        if (isinstance(prev_cpu,list) and len(prev_cpu)==4 and prev_cpu[3]=='cpu'
+                and all(type(x) is int for x in prev_cpu[:3])
+                and 0<now-prev_cpu[0]<=300 and cur[0]>prev_cpu[1]
+                and 0<=cur[1]-prev_cpu[2]<=cur[0]-prev_cpu[1]):
+            delta=[cur[0]-prev_cpu[1],cur[1]-prev_cpu[2]]
+            last=cur
+        else:
+            time.sleep(.25)
+            last=cpu()
+            delta=[a-b for a,b in zip(last,cur)]
+        counters['_cpu']=[now,last[0],last[1],'cpu']
+    else:
+        first=cpu()
         fmt='{{.Label "com.docker.compose.service"}} {{.ID}}'
         lines=command('docker','ps','--filter','label=com.docker.compose.project=pia-ss-lab',
                       '--format',fmt).splitlines()
@@ -40,17 +59,15 @@ def record(folder,items,latency,state,read,env,host_mode=False):
                     '{{.ID}} {{.CPUPerc}} {{.MemUsage}}',*ids.values()).splitlines():
                 fields=line.split()
                 if len(fields)>=3:stats[fields[0]]=fields[1:3]
-    last=cpu()
-    delta=[a-b for a,b in zip(last,first)]
+        last=cpu()
+        delta=[a-b for a,b in zip(last,first)]
     mem={x.split(':')[0]:int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines()
          if x.startswith(('MemAvailable:','MemTotal:'))}
+    cpu_pct=round(100*(1-delta[1]/delta[0]),2) if delta[0]>0 and 0<=delta[1]<=delta[0] else None
     row=dict(ts=now,available_mib=mem['MemAvailable']//1024,
              ram_mib=(mem['MemTotal']-mem['MemAvailable'])//1024,
-             cpu=round(100*(1-delta[1]/delta[0]),2) if delta[0] else None,
+             cpu=cpu_pct,
              tunnels={})
-    prev=d/'previous'
-    old=json.loads(prev.read_text()) if prev.exists() else {}
-    counters={}
     host_wg=None
     if host_mode:
         import host_wg as _host_wg
