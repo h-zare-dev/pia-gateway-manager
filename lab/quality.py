@@ -13,7 +13,7 @@ DEFAULTS = dict(enabled=False, download_mbps=150, upload_mbps=45,
                 interval=7200, retry_interval=900, failures=3, cooldown=7200,
                 blacklist_seconds=21600, latency_factor=3, jitter_ms=120,
                 latency_floor_ms=200, timeout=30, min_available_mib=2048,
-                max_cpu_percent=75)
+                max_cpu_percent=50)
 OVERRIDE_KEYS = {'download_mbps', 'upload_mbps', 'latency_floor_ms', 'jitter_ms'}
 LIMITS = dict(download_mbps=(1,10000), upload_mbps=(1,10000),
               download_bytes=(100_000,100_000_000), upload_bytes=(100_000,25_000_000),
@@ -86,7 +86,7 @@ def enough_resources(config):
         a=cpu()
         time.sleep(.25)
         b=cpu()
-        min_idle=(100-config.get('max_cpu_percent',75))/100
+        min_idle=(100-config.get('max_cpu_percent',50))/100
         return b[0]>a[0] and (b[1]-a[1])>=min_idle*(b[0]-a[0])
     except (OSError,ValueError,IndexError):
         return False
