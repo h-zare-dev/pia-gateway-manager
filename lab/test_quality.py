@@ -95,6 +95,33 @@ class Pooled(unittest.TestCase):
         self.assertEqual((p0['download_mbps'], p0['upload_mbps']), (50, 30))
         self.assertEqual((p1['download_mbps'], p1['upload_mbps']), (100, 30))
 
+    def test_max_cpu_percent_resource_guard(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg['quality']['max_cpu_percent'] = 40
+        q = quality.settings(cfg)
+        self.assertEqual(q['max_cpu_percent'], 40)
+        bad = copy.deepcopy(self.cfg)
+        bad['quality']['max_cpu_percent'] = 99
+        with self.assertRaises(ValueError):
+            quality.settings(bad)
+        # 50% busy CPU passes default 75% guard, but defers under max_cpu_percent=40.
+        orig_read = Path.read_text
+        stat_calls = [0]
+
+        def fake_read(self, *args, **kwargs):
+            if str(self) == '/proc/meminfo':
+                return 'MemAvailable: 8388608 kB\n'
+            if str(self) == '/proc/stat':
+                stat_calls[0] += 1
+                if stat_calls[0] % 2 == 1:
+                    return 'cpu  0 0 0 0 0 0 0 0 0 0\n'
+                return 'cpu  50 0 0 50 0 0 0 0 0 0\n'
+            return orig_read(self, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', fake_read), patch.object(quality.time, 'sleep'):
+            self.assertFalse(quality.enough_resources(q))
+            self.assertTrue(quality.enough_resources(quality.settings(self.cfg)))
+
     def state_fixture(self,folder):
         for slot in g.ALL:
             g.write(g.env(slot),'SHADOWSOCKS_PASSWORD=dummy-secret\nWIREGUARD_ENDPOINT_IP=192.0.2.'+str(slot.n)+'\n')
